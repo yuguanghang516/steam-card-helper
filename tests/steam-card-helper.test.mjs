@@ -58,15 +58,18 @@ for (const [variant, width] of [
 }
 
 function setup(variant, live) {
+  const levelMarkup = (level) => '<div class="badge_current">' + (level
+    ? '<div class="badge_info_description"><div class="badge_info_title">Badge title</div>' +
+      '<div>Level ' + level + ', ' + 100 * level + ' XP</div><div class="badge_info_unlocked">Unlocked</div></div>'
+    : '<div class="badge_empty_circle"></div><div class="badge_empty_name">100 XP</div>') + '</div>';
   const row = (id, name, { level = 0, foil = false, progress = '', ready = false } = {}) =>
-    '<div class="badge_row" id="badge_gamebadge_' + id + '_' + level + '_' + Number(foil) + '">' +
+    '<div class="badge_row" id="badge_gamebadge_' + id + '_1_' + Number(foil) + '">' +
     '<a href="/id/test/gamecards/' + id + '/' + (foil ? '?border=1' : '') + '"></a>' +
-    '<div class="badge_title">' + name + '</div>' +
+    '<div class="badge_title">' + name + '</div>' + levelMarkup(level) +
     '<div class="badge_progress_info">' + progress + '</div>' +
     (ready ? '<a class="badge_craft_button">Ready</a>' : '') + '</div>';
 
-  const cards = (entries, level = 0) => (level ? '<div class="badge_info_description"><div>Level ' +
-    level + ', ' + 100 * level + ' XP</div></div>' : '') +
+  const cards = (entries, level = 0) => levelMarkup(level) +
     entries.map(([name, quantity]) => '<div class="badge_card_set_card owned"><div class="badge_card_set_title">' +
       '<span class="badge_card_set_text_qty">(' + quantity + ')</span>' + name + '</div></div>').join('');
 
@@ -221,7 +224,7 @@ async function scenarios(variant, width) {
         'No extra quote requests after the market rate limit');
     } else {
       check(scope.hidden, 'Single-page view hides unnecessary scope options');
-      check(document.querySelector('#badge_gamebadge_3_0_0').getBoundingClientRect().top > innerHeight,
+      check(document.querySelector('#badge_gamebadge_3_1_0').getBoundingClientRect().top > innerHeight,
         'Fixture has a badge outside the viewport');
       await scan();
       check(rows().length === 9, 'Single-page scan includes below-fold rows and both variants');
@@ -234,6 +237,8 @@ async function scenarios(variant, width) {
       check(get('.summary').textContent.includes('无卡组 1 枚'), 'The summary accounts for earned badges without cards');
       check(row('Four crafts').textContent.includes('下一级 Lv.5'), 'Craft count determines next level');
       check(row('Four crafts').querySelector('.lvl').title === '还可合成 1 次', 'Craft count shows remaining upgrades');
+      check(row('Uncrafted foil').querySelector('.lvl-top').textContent === '0 次',
+        'An unearned badge with a Steam row ID ending in _1 still has zero crafts');
       check(row('Maxed regular').textContent.includes('已满级'), 'Ordinary level five is maxed');
       check(row('Maxed foil').textContent.includes('已满级'), 'Foil level one is maxed');
       check(!didRequest((url) => url.pathname.includes('/gamecards/2/')), 'Maxed sets do not request detail or prices');
@@ -276,7 +281,8 @@ async function scenarios(variant, width) {
           const badges = new Map();
           const localized = helper.detachedPage(helper.live[language].replaceAll('/id/cerisu/', '/id/test/'));
           helper.collectBadges(localized, new URL('https://steamcommunity.com/id/test/badges/'), badges);
-          check(badges.get('4844660:0')?.level === 1, 'Public badge list level in ' + language);
+          check(badges.get('4844660:0')?.level === 40 && badges.get('550:0')?.level === 5 &&
+            badges.get('843430:0')?.level === 1, 'Public badge levels come from localized markup in ' + language);
         }
         check(helper.badgeLevel(doc('regular')) === 5 && helper.badgeLevel(doc('foil')) === 1, 'Public regular and foil levels');
         check(helper.badgeState(doc('regular'), 5, false) === 'maxed' &&

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Steam 补卡助手 - Steam Card Helper
 // @namespace    https://github.com/yuguanghang516/steam-card-helper
-// @version      2.5.1
+// @version      2.5.2
 // @description  Steam 徽章补卡助手：扫描徽章页、核对卡价与合成成本。Steam badge helper: scan badges and compare card prices and crafting costs.
 // @description:zh  Steam 徽章补卡助手：扫描徽章页、核对卡价与合成成本
 // @description:en  Steam badge helper: scan badges and compare card prices and crafting costs
@@ -164,8 +164,10 @@
 
 
   function badgeLevel(scope) {
-    const description = scope.querySelector('.badge_info_description');
-    if (!description) return 0;
+    const current = scope.querySelector('.badge_current') ?? scope;
+    if (current.querySelector('.badge_empty_circle')) return 0;
+    const description = current.querySelector('.badge_info_description');
+    if (!description) return null;
     const text = clean([...description.children]
       .filter((element) => !element.matches('.badge_info_title, .badge_info_unlocked'))
       .map((element) => element.textContent).join(' '));
@@ -202,9 +204,7 @@
       const have = counts ? Number(counts[1]) : null;
       const total = counts ? Number(counts[2]) : null;
       const validCounts = Number.isSafeInteger(have) && Number.isSafeInteger(total) && total > 0 && have <= total;
-      const idLevel = row.id.match(/^badge_gamebadge_(\d+)_(\d+)_([01])$/);
-      const level = idLevel?.[1] === appid && idLevel[3] === String(Number(foil))
-        ? Number(idLevel[2]) : badgeLevel(row);
+      const level = badgeLevel(row);
       const title = row.querySelector('.badge_title')?.cloneNode(true);
       title?.querySelectorAll('.badge_view_details').forEach((node) => node.remove());
       url.hash = '';
@@ -501,8 +501,7 @@
           (page.url.searchParams.get('border') === '1') !== badge.foil) {
         throw new Error('详情页跳转了，无法确认卡组');
       }
-      result.level = page.doc.querySelector('.badge_info_description')
-        ? badgeLevel(page.doc) ?? badge.level : badge.level;
+      result.level = badgeLevel(page.doc) ?? badge.level;
       result.state = badgeState(page.doc, result.level, badge.foil);
       const cardSet = page.doc.querySelector('.badge_gamecard_page .badge_card_set_cards');
       if (result.state !== 'ready' && result.level > 0 && cardSet &&
