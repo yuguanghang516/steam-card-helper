@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Steam 补卡助手 - Steam Card Helper
 // @namespace    https://github.com/yuguanghang516/steam-card-helper
-// @version      2.4.1
+// @version      2.4.2
 // @description  Steam 徽章补卡助手：扫描徽章页、算补卡成本与合成盈亏。Steam badge helper: scan badges, calculate card costs and crafting profit.
 // @description:zh  Steam 徽章补卡助手：扫描徽章页、算补卡成本与合成盈亏
 // @description:en  Steam badge helper: scan badges, calculate card costs and crafting profit
@@ -561,6 +561,11 @@
     const pillCls = advice.startsWith('值得合') ? 'pill pill-craft'
       : advice.startsWith('卖散卡') ? 'pill pill-sell'
       : advice.startsWith('可合成') ? 'pill pill-ready' : 'pill pill-warn';
+    // pill 分两段渲染：中文一段、英文括号一段，窄了就上下两行，绝不裁剪。
+    const adviceMatch = advice.match(/^(.+?)\s*(\([^)]*\))$/);
+    const pillChildren = adviceMatch
+      ? [create('span', {}, adviceMatch[1]), create('span', { class: 'pill-en' }, adviceMatch[2])]
+      : [advice];
     let xpText = '—';
     if (isReady) xpText = '¥0.00 /100XP';
     else if (result?.xpCost != null && typeof result.xpCost === 'number') xpText = cnyText(result.xpCost) + ' /100XP';
@@ -568,11 +573,11 @@
       create('td', { class: 'game' }, gameCell),
       create('td', { class: 'num' }, total ? have + '/' + total : '—'),
       create('td', { class: 'num' }, need === null ? '—' : String(need)),
-      create('td', {}, create('span', { class: pillCls }, advice)),
+      create('td', { class: 'advice' }, create('span', { class: pillCls }, ...pillChildren)),
       create('td', { class: 'num' }, buyText),
       create('td', { class: 'num' }, dropText),
       create('td', { class: 'num ' + netCls }, netText),
-      create('td', { class: 'num' }, xpText),
+      create('td', { class: 'num xp' }, xpText),
       checklist,
     );
     return tr;
@@ -763,18 +768,26 @@
       .summary { border-bottom: 1px solid #232f3e; }
       .scroll { flex: 1; overflow: auto; min-height: 0; }
       table { width: 100%; table-layout: fixed; border-collapse: collapse; }
-      col.c-game { width: 130px; }
-      col.c-have { width: 55px; }
+      col.c-game { width: 120px; }
+      col.c-have { width: 50px; }
       col.c-miss { width: 45px; }
-      col.c-advice { width: 85px; }
-      col.c-buy { width: 65px; }
-      col.c-drop { width: 60px; }
-      col.c-net { width: 65px; }
-      col.c-xp { width: 85px; }
-      col.c-detail { width: auto; min-width: 220px; }
-      td, th { padding: 8px 10px; text-align: left; vertical-align: top; overflow: hidden; }
-      th { padding-inline: 8px; }
+      col.c-advice { width: 115px; }
+      col.c-buy { width: 70px; }
+      col.c-drop { width: 65px; }
+      col.c-net { width: 70px; }
+      col.c-xp { width: 105px; }
+      col.c-detail { width: auto; min-width: 180px; }
+      /* v2.4.1 的教训：td/th 通用的 overflow: hidden 会把比格子宽的内容
+         直接裁掉——建议 pill「卖散卡 (Sell)」左右都被切了一块，¥ 价也被切。
+         所以这里去掉通用裁剪，只在游戏名（故意省略号）和表头保留裁剪；
+         建议和金额格改成 overflow: visible，宁可多占一点也不许裁。 */
+      td, th { padding: 8px 10px; text-align: left; vertical-align: middle; }
+      td.game { overflow: hidden; }
+      td.advice { overflow: visible; padding: 6px 4px; text-align: center; }
+      td.num { overflow: visible; padding-inline: 6px; }
+      th { padding-inline: 8px; overflow: hidden; }
       td.num { font-size: 12.5px; }
+      td.num.xp { font-size: 12px; }
       td { border-bottom: 1px solid #232f3e; }
       th { position: sticky; top: 0; background: #2a475e; color: #fff; white-space: nowrap; z-index: 1; font-size: 12.5px; }
       tbody tr:nth-child(even) { background: rgba(255,255,255,.025); }
@@ -790,7 +803,10 @@
       .foil-tag { flex: none; display: inline-block; margin-left: 0; padding: 1px 7px; border-radius: 999px; background: #3a2f14; color: #d8b26a; font-size: 11px; font-weight: 700; vertical-align: 1px; white-space: nowrap; }
       .foil td:first-child a { color: #d8b26a; }
       tr.done { opacity: .55; }
-      .pill { display: inline-block; padding: 3px 11px; border-radius: 999px; font-size: 12px; font-weight: 700; white-space: nowrap; }
+      /* pill 绝不裁剪：inline-flex + 允许换行，中文一行、英文一行也行，
+         哪怕字体比预期宽一号也不会少一块；格子本身也已是 overflow: visible。 */
+      .pill { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: center; column-gap: 3px; padding: 4px 8px; border-radius: 999px; font-size: 12px; font-weight: 700; line-height: 1.3; max-width: 100%; box-sizing: border-box; white-space: normal; text-align: center; overflow: visible; }
+      .pill .pill-en { font-size: 11px; font-weight: 600; opacity: .85; white-space: nowrap; }
       .pill-craft { background: #90ba3c; color: #0f1922; }
       .pill-sell { background: #4a2b2b; color: #f2b8b5; }
       .pill-ready { background: #66c0f4; color: #0f1922; }
