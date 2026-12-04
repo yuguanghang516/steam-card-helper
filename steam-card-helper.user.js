@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Steam 补卡助手 - Steam Card Helper
 // @namespace    https://github.com/yuguanghang516/steam-card-helper
-// @version      2.4.5
+// @version      2.4.6
 // @description  Steam 徽章补卡助手：扫描徽章页、算补卡成本与合成盈亏。Steam badge helper: scan badges, calculate card costs and crafting profit.
 // @description:zh  Steam 徽章补卡助手：扫描徽章页、算补卡成本与合成盈亏
 // @description:en  Steam badge helper: scan badges, calculate card costs and crafting profit
@@ -186,10 +186,10 @@
     let unrecognized = 0;
     for (const row of doc.querySelectorAll('.badge_row')) {
       const link = row.querySelector('a[href*="/gamecards/"]');
-      if (!link) continue;
+      if (!link) { unrecognized++; continue; }
       const url = communityUrl(link.getAttribute('href'), base);
       const match = url?.pathname.match(/^\/(?:id\/[^/]+|profiles\/\d+|my)\/gamecards\/(\d+)\/?$/);
-      if (!match) continue;
+      if (!match) { unrecognized++; continue; }
 
       // 闪亮徽章：border=1，与普通版是两行，必须按 appid + 是否闪亮去重，
       // 否则闪亮版会被当成重复跳过。
@@ -211,10 +211,12 @@
       let level = levelMatch ? Number(levelMatch[1]) : 0;
       if (!Number.isInteger(level) || level < 0 || level > 5) level = 0;
       const totals = counts ? counts.slice(1).map(Number) : [];
-      if (!ready && !(totals[1] > 0 && totals[0] <= totals[1])) {
-        unrecognized++;
-        continue;
-      }
+      // 合成过的徽章绝不能因为列表页进度读不出来就跳过：刚合成完的徽章，
+      // 下一级的进度在列表页可能是另一种写法、也可能根本没有进度元素，
+      // 读不到就先记 have/total 为空，交给 inspect() 用详情页
+      // /my/gamecards/{appid}/ 的 .badge_card_set_card 如实数出已拥有/总数
+      // （用户合成后会重新买齐这套卡，所以这类徽章必须显示出来）。
+      // 只有确实没有卡组链接的条目才计入未识别。
 
       const title = row.querySelector('.badge_title')?.cloneNode(true);
       title?.querySelectorAll('.badge_view_details').forEach((node) => node.remove());
@@ -223,7 +225,10 @@
       records.set(key, {
         appid: match[1], foil, url, level,
         name: clean(title?.textContent) || 'App ' + match[1],
-        have: totals[0], total: totals[1], ready: ready || totals[0] === totals[1],
+        have: totals[0], total: totals[1],
+        // totals 为空时 totals[0] === totals[1] 是 undefined === undefined，
+        // 必须先确认真的读到了两个数，否则会把所有进度读不出的徽章误判为已齐。
+        ready: ready || (totals.length === 2 && totals[0] === totals[1]),
       });
     }
     return unrecognized;
@@ -995,7 +1000,8 @@
         xp: ready ? 0 : (typeof r.xpCost === 'number' ? r.xpCost : Infinity),
         sell: typeof r.sellOwned === 'number' ? r.sellOwned : 0,
         profit: typeof r.netVsSell === 'number' ? r.netVsSell : -Infinity,
-        missing: typeof r.missing?.length === 'number' ? r.missing.length : (badge.total - badge.have),
+        missing: typeof r.missing?.length === 'number' ? r.missing.length
+          : (Number.isInteger(badge.total) && Number.isInteger(badge.have) ? badge.total - badge.have : 0),
       };
     }
     function applySortAndFilter() {
@@ -1103,7 +1109,8 @@
 
         const nowReady = scan.badges.filter((badge) => badge.ready || results.get(badge)?.missing?.length === 0).length;
         const missingCount = pending.reduce((sum, badge) =>
-          sum + (results.get(badge)?.missing?.length ?? (badge.total - badge.have)), 0);
+          sum + (results.get(badge)?.missing?.length ??
+            (Number.isInteger(badge.total) && Number.isInteger(badge.have) ? badge.total - badge.have : 0)), 0);
         const craftCount = [...results.values()].filter((r) => r.worthCraft).length;
         const totalBest = [...results.values()].reduce((s, r) =>
           s + (typeof r.bestProfit === 'number' ? r.bestProfit : 0), 0);
