@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Steam 补卡助手 - Steam Card Helper
 // @namespace    https://github.com/yuguanghang516/steam-card-helper
-// @version      2.4.0
+// @version      2.4.1
 // @description  Steam 徽章补卡助手：扫描徽章页、算补卡成本与合成盈亏。Steam badge helper: scan badges, calculate card costs and crafting profit.
 // @description:zh  Steam 徽章补卡助手：扫描徽章页、算补卡成本与合成盈亏
 // @description:en  Steam badge helper: scan badges, calculate card costs and crafting profit
@@ -455,11 +455,15 @@
   }
 
   // 缺卡明细行：精确价显示「卡名 ¥0.22 ($0.03)」，人民币在前，原币种在括号里；
-  // 估算价显示「卡名 ¥0.22*」，不链到具体商品，避免误导；无价显示未查到报价。
+  // 原币种本身就是人民币时不再重复写一遍「(CNY 0.41)」；估算价显示「卡名 ¥0.22*」，
+  // 不链到具体商品，避免误导；无价显示未查到报价。
   function cardDetailLine(card) {
     if (card.listing && card.listing.quote && typeof card.cny === 'number' && !card.estimated) {
       const url = origin + '/market/listings/753/' + encodeURIComponent(card.listing.hash);
-      return link(url, card.name + ' ' + cnyText(card.cny) + ' (' + money(card.listing.quote) + ')');
+      const label = card.listing.quote.code === 'CNY'
+        ? card.name + ' ' + cnyText(card.cny)
+        : card.name + ' ' + cnyText(card.cny) + ' (' + money(card.listing.quote) + ')';
+      return link(url, label);
     }
     if (typeof card.cny === 'number') {
       return create('span', {}, card.name + ' ' + cnyText(card.cny) + '*');
@@ -473,7 +477,9 @@
 
   function rowFor(badge, result) {
     const title = link(badge.url, badge.name);
-    if (badge.foil) title.append(create('span', { class: 'foil-tag' }, '闪亮 FOIL'));
+    title.setAttribute('title', badge.name);
+    const gameCell = create('div', { class: 'game-cell' }, title);
+    if (badge.foil) gameCell.append(create('span', { class: 'foil-tag' }, '闪亮 FOIL'));
     const checklist = create('td', { class: 'cards' });
     const have = result?.have ?? badge.have;
     const total = result?.total ?? badge.total;
@@ -519,13 +525,29 @@
         buyText = '待核价';
         dropText = cnyText(DROP_NET);
       }
-      for (const card of cards) {
-        checklist.append(create('span', { class: 'chip' }, cardDetailLine(card)));
+      // 明细芯片横向排列、单行不换行；超过 6 张只显示前 6 个，剩下的收进
+      // “+还有 N 张”里点开展示，行高封顶 96px + 内部深色滚动条。
+      const details = create('div', { class: 'details' });
+      for (const card of cards.slice(0, 6)) {
+        details.append(create('span', { class: 'chip' }, cardDetailLine(card)));
       }
+      if (cards.length > 6) {
+        const more = create('button', { type: 'button', class: 'chip more' },
+          '+还有 ' + (cards.length - 6) + ' 张 (Show more)');
+        more.addEventListener('click', () => {
+          for (const card of cards.slice(6)) {
+            details.append(create('span', { class: 'chip' }, cardDetailLine(card)));
+          }
+          more.remove();
+        });
+        details.append(more);
+      }
+      checklist.append(details);
       if (result.error) {
         checklist.append(create('div', { class: 'warn' }, result.error));
       }
     }
+    // “到市场核对”每行只渲染一次，放在明细格底部（block 独占一行）。
     if (need !== null && need > 0 && result) {
       checklist.append(link(marketUrl(badge.appid), '到市场核对 (Check market)', 'market'));
     }
@@ -543,7 +565,7 @@
     if (isReady) xpText = '¥0.00 /100XP';
     else if (result?.xpCost != null && typeof result.xpCost === 'number') xpText = cnyText(result.xpCost) + ' /100XP';
     tr.append(
-      create('td', {}, title),
+      create('td', { class: 'game' }, gameCell),
       create('td', { class: 'num' }, total ? have + '/' + total : '—'),
       create('td', { class: 'num' }, need === null ? '—' : String(need)),
       create('td', {}, create('span', { class: pillCls }, advice)),
@@ -693,8 +715,22 @@
     const host = create('div', { id: 'steam-card-helper-v2' });
     const shadow = host.attachShadow({ mode: 'open' });
     const style = create('style', {}, `
-      :host { all: initial; }
-      * { box-sizing: border-box; }
+      :host { all: initial; color-scheme: dark; background: #171d29; }
+      * { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: #3a5a7a #1b2838; }
+      /* 滚动条：Shadow DOM 里必须显式指定深色，否则浏览器按浅色主题画白条。
+         color-scheme: dark 是根治手段（默认滚动条也变深），下面再把每个可滚动
+         容器（面板 / 表格区 / 明细区）的 webkit 滚动条逐一刷成深蓝灰。 */
+      ::-webkit-scrollbar { width: 10px; height: 10px; }
+      ::-webkit-scrollbar-track { background: #1b2838; }
+      ::-webkit-scrollbar-thumb { background: #3a5a7a; border-radius: 5px; border: 2px solid #1b2838; }
+      ::-webkit-scrollbar-thumb:hover { background: #66c0f4; }
+      ::-webkit-scrollbar-corner { background: #1b2838; }
+      .panel, .scroll, .details { scrollbar-width: thin; scrollbar-color: #3a5a7a #1b2838; color-scheme: dark; }
+      .panel::-webkit-scrollbar, .scroll::-webkit-scrollbar, .details::-webkit-scrollbar { width: 10px; height: 10px; }
+      .panel::-webkit-scrollbar-track, .scroll::-webkit-scrollbar-track, .details::-webkit-scrollbar-track { background: #1b2838; }
+      .panel::-webkit-scrollbar-thumb, .scroll::-webkit-scrollbar-thumb, .details::-webkit-scrollbar-thumb { background: #3a5a7a; border-radius: 5px; border: 2px solid #1b2838; }
+      .panel::-webkit-scrollbar-thumb:hover, .scroll::-webkit-scrollbar-thumb:hover, .details::-webkit-scrollbar-thumb:hover { background: #66c0f4; }
+      .panel::-webkit-scrollbar-corner, .scroll::-webkit-scrollbar-corner, .details::-webkit-scrollbar-corner { background: #1b2838; }
       button, a, input, select { font: inherit; }
       button { border: 1px solid #3d5a73; border-radius: 8px; background: #2a475e; color: #d6e2ec; padding: 6px 12px; cursor: pointer; }
       button:hover { background: #3d5a73; }
@@ -703,7 +739,7 @@
       button.go:hover { background: #8fd0f5; }
       :focus-visible { outline: 2px solid #66c0f4; outline-offset: 2px; }
       .panel, .show { position: fixed; right: 12px; bottom: 12px; z-index: 2147483647; }
-      .panel { display: flex; flex-direction: column; width: min(880px, calc(100vw - 24px)); height: min(600px, calc(100vh - 24px)); max-width: calc(100vw - 12px); max-height: calc(100vh - 12px); min-width: min(320px, calc(100vw - 12px)); min-height: min(240px, calc(100vh - 12px)); resize: both; color: #d6e2ec; background: #171d29; border: 1px solid #2a475e; border-radius: 14px; overflow: hidden; box-shadow: 0 14px 44px #000a; font: 13.5px/1.5 "Segoe UI", system-ui, sans-serif; }
+      .panel { display: flex; flex-direction: column; width: min(980px, 96vw); height: min(620px, calc(100vh - 24px)); max-width: calc(100vw - 12px); max-height: calc(100vh - 12px); min-width: min(320px, calc(100vw - 12px)); min-height: min(240px, calc(100vh - 12px)); resize: both; color: #d6e2ec; background: #171d29; border: 1px solid #2a475e; border-radius: 14px; overflow: hidden; box-shadow: 0 14px 44px #000a; font: 13.5px/1.5 "Segoe UI", system-ui, sans-serif; }
       .show { font: 700 13px/1.5 "Segoe UI", system-ui, sans-serif; background: #66c0f4; color: #0f1922; border: 0; border-radius: 999px; padding: 10px 18px; box-shadow: 0 6px 20px #0008; }
       .show:hover { background: #8fd0f5; }
       [hidden] { display: none !important; }
@@ -726,8 +762,19 @@
       .status, .summary { padding: 6px 12px; color: #8f98a3; font-size: 12px; }
       .summary { border-bottom: 1px solid #232f3e; }
       .scroll { flex: 1; overflow: auto; min-height: 0; }
-      table { width: 100%; min-width: 780px; border-collapse: collapse; }
-      td, th { padding: 10px 12px; text-align: left; vertical-align: top; }
+      table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+      col.c-game { width: 130px; }
+      col.c-have { width: 55px; }
+      col.c-miss { width: 45px; }
+      col.c-advice { width: 85px; }
+      col.c-buy { width: 65px; }
+      col.c-drop { width: 60px; }
+      col.c-net { width: 65px; }
+      col.c-xp { width: 85px; }
+      col.c-detail { width: auto; min-width: 220px; }
+      td, th { padding: 8px 10px; text-align: left; vertical-align: top; overflow: hidden; }
+      th { padding-inline: 8px; }
+      td.num { font-size: 12.5px; }
       td { border-bottom: 1px solid #232f3e; }
       th { position: sticky; top: 0; background: #2a475e; color: #fff; white-space: nowrap; z-index: 1; font-size: 12.5px; }
       tbody tr:nth-child(even) { background: rgba(255,255,255,.025); }
@@ -738,7 +785,9 @@
       .neg { color: #e0776a; }
       a { color: #66c0f4; text-decoration: none; }
       a:hover { text-decoration: underline; }
-      .foil-tag { display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px; background: #3a2f14; color: #d8b26a; font-size: 11px; font-weight: 700; vertical-align: 1px; }
+      .game-cell { display: flex; align-items: center; gap: 4px; min-width: 0; }
+      .game-cell a { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .foil-tag { flex: none; display: inline-block; margin-left: 0; padding: 1px 7px; border-radius: 999px; background: #3a2f14; color: #d8b26a; font-size: 11px; font-weight: 700; vertical-align: 1px; white-space: nowrap; }
       .foil td:first-child a { color: #d8b26a; }
       tr.done { opacity: .55; }
       .pill { display: inline-block; padding: 3px 11px; border-radius: 999px; font-size: 12px; font-weight: 700; white-space: nowrap; }
@@ -746,10 +795,17 @@
       .pill-sell { background: #4a2b2b; color: #f2b8b5; }
       .pill-ready { background: #66c0f4; color: #0f1922; }
       .pill-warn { background: #3a3f4a; color: #efc58a; }
-      .cards { min-width: 230px; overflow-wrap: anywhere; font-size: 12px; line-height: 1.7; }
-      .chip { display: inline-block; background: #2a475e; border: 1px solid #3d5a73; border-radius: 7px; padding: 2px 8px; margin: 2px 4px 2px 0; }
-      .chip a { color: #9fdfc3; }
-      .market { display: inline-block; margin-top: 4px; font-size: 12px; }
+      .cards { font-size: 12px; }
+      .details { display: flex; flex-wrap: wrap; gap: 4px; max-height: 96px; overflow-y: auto; padding-right: 2px; scrollbar-width: thin; scrollbar-color: #3a5a7a #1b2838; }
+      .details::-webkit-scrollbar { width: 8px; }
+      .details::-webkit-scrollbar-track { background: #1b2838; }
+      .details::-webkit-scrollbar-thumb { background: #3a5a7a; border-radius: 4px; border: 2px solid #1b2838; }
+      .details::-webkit-scrollbar-thumb:hover { background: #66c0f4; }
+      .chip { display: inline-flex; align-items: center; background: #2a475e; border: 1px solid #3d5a73; border-radius: 7px; padding: 2px 6px; margin: 0; font-size: 11px; line-height: 1.5; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+      .chip a { color: #9fdfc3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .chip.more { cursor: pointer; background: #3d5a73; color: #d6e2ec; font-weight: 700; }
+      .chip.more:hover { background: #66c0f4; color: #0f1922; }
+      .market { display: block; margin-top: 4px; font-size: 11px; color: #8f98a3; }
       .warn { color: #efc58a; }
       footer { font-size: 12px; color: #8f98a3; line-height: 1.6; padding: 10px 14px; border-top: 1px solid #232f3e; }
       footer div + div { margin-top: 2px; }
@@ -765,9 +821,21 @@
     const summary = create('div', { class: 'summary' }, '尚未扫描 (Not scanned yet)');
     const body = create('tbody');
     const headings = ['游戏', '已收集', '缺卡', '建议', '买卡', '掉落物', '盈亏', '经验成本', '缺卡明细'];
-    const table = create('table', {}, create('thead', {}, create('tr', {},
-      ...headings.map((heading) => create('th', { scope: 'col' }, heading))
-    )), body);
+    const table = create('table', {},
+      create('colgroup', {},
+        create('col', { class: 'c-game' }),
+        create('col', { class: 'c-have' }),
+        create('col', { class: 'c-miss' }),
+        create('col', { class: 'c-advice' }),
+        create('col', { class: 'c-buy' }),
+        create('col', { class: 'c-drop' }),
+        create('col', { class: 'c-net' }),
+        create('col', { class: 'c-xp' }),
+        create('col', { class: 'c-detail' }),
+      ),
+      create('thead', {}, create('tr', {},
+        ...headings.map((heading) => create('th', { scope: 'col' }, heading))
+      )), body);
     // ── 顶部 4 张统计卡片 ──
     const statBadges = create('div', { class: 'stat-num' }, '—');
     const statReady = create('div', { class: 'stat-num' }, '—');
