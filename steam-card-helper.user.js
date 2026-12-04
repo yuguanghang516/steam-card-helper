@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Steam 补卡助手 - Steam Card Helper
 // @namespace    https://github.com/yuguanghang516/steam-card-helper
-// @version      2.4.6
+// @version      2.4.7
 // @description  Steam 徽章补卡助手：扫描徽章页、算补卡成本与合成盈亏。Steam badge helper: scan badges, calculate card costs and crafting profit.
 // @description:zh  Steam 徽章补卡助手：扫描徽章页、算补卡成本与合成盈亏
 // @description:en  Steam badge helper: scan badges, calculate card costs and crafting profit
@@ -514,10 +514,9 @@
     const total = result?.total ?? badge.total;
     const need = Number.isInteger(total) && Number.isInteger(have) ? total - have : null;
     const isReady = badge.ready || need === 0;
-    // 等级：0 = 从没合成过，1–4 = 合成过该次数，5 = 已满级。
-    // Lv.5 照样按经济性推荐（用户要求）：满级也可以推荐花钱少、攒经验划算的。
+    // 合成次数：0 = 从没合成过，1–4 = 合成过该次数，5 = 已满级（最多 5 次）。
+    // 合成过 5 次也照样按经济性推荐（用户要求）：花钱少、攒经验划算的照常推荐。
     const level = badge.level ?? 0;
-    const isMaxed = level >= 5;
     let advice = '待检查 (Pending)';
     let adviceCls = '';
     let buyText = '—';
@@ -532,7 +531,7 @@
       adviceCls = 'warn';
       checklist.append(create('div', { class: 'warn' }, result.error));
     } else if (isReady) {
-      // 已集齐：Lv.5 也一样推荐合成（掉落和经验照常算），只在等级列标注已满级。
+      // 已集齐：合成过 5 次也一样推荐合成（掉落和经验照常算），只在合成次数列标注满级。
       advice = '可合成 (Ready)';
       adviceCls = 'pos';
       buyText = '¥0.00';
@@ -551,7 +550,7 @@
           netText = (result.netVsSell >= 0 ? '+' : '') + cnyText(result.netVsSell);
           netCls = result.netVsSell >= 0 ? 'pos' : 'neg';
         }
-        // 建议只看经济性：Lv.5 也一样，值得合就推荐合，不值得就卖散卡。
+        // 建议只看经济性：合成过几次都一样，值得合就推荐合，不值得就卖散卡。
         if (result.worthCraft) { advice = '值得合 (Craft)'; adviceCls = 'pos'; }
         else { advice = '卖散卡 (Sell)'; adviceCls = 'neg'; }
       } else {
@@ -606,18 +605,17 @@
     let xpText = '—';
     if (isReady) xpText = '¥0.00 /100XP';
     else if (result?.xpCost != null && typeof result.xpCost === 'number') xpText = cnyText(result.xpCost) + ' /100XP';
-    // 等级格：Lv.0 未合成（灰）、Lv.1–4 已合 N 次（蓝）、Lv.5 已满级（金）。
+    // 合成次数格：不再显示“等级 / Lv.”——徽章等级数值上就是合成次数，直接按次数展示。
+    // 0 次：上行“0 次”（灰），下行小字“没合过”；1–4 次：单行“合过N次”（蓝）；
+    // 5 次：上行“5 次”（金），下行小字“满级”。(Lv.5) 药丸标签已删除，次数列本身已说明。
     const lvlCls = level >= 5 ? 'lvl lvl-max' : level > 0 ? 'lvl lvl-done' : 'lvl lvl-none';
-    const lvlSub = level >= 5 ? '已满级' : level > 0 ? '已合' + level + '次' : '未合成';
-    const levelCell = create('td', { class: 'level' }, create('span', { class: lvlCls },
-      create('span', { class: 'lvl-top' }, 'Lv.' + level),
-      create('span', { class: 'lvl-sub' }, lvlSub)));
-    // Lv.5 但被推荐（值得合 / 可合成）时，药丸旁边加一个小的 "(Lv.5)" 标签，
-    // 让用户一眼看出它是满级、但花钱少攒经验仍划算；等级列本身也照常显示已满级。
+    const lvlTopText = level > 0 && level < 5 ? '合过' + level + '次' : level + ' 次';
+    const lvlSubText = level >= 5 ? '满级' : level === 0 ? '没合过' : '';
+    const lvlChildren = [create('span', { class: 'lvl-top' }, lvlTopText)];
+    if (lvlSubText) lvlChildren.push(create('span', { class: 'lvl-sub' }, lvlSubText));
+    const levelCell = create('td', { class: 'level' }, create('span', { class: lvlCls }, ...lvlChildren));
     const adviceEl = create('span', { class: pillCls }, ...pillChildren);
     const adviceCell = create('td', { class: 'advice' }, adviceEl);
-    const isRecommended = advice.startsWith('值得合') || advice.startsWith('可合成');
-    if (isMaxed && isRecommended) adviceCell.append(create('span', { class: 'lv5-tag' }, '(Lv.5)'));
     tr.append(
       create('td', { class: 'game' }, gameCell),
       levelCell,
@@ -819,8 +817,8 @@
       .summary { border-bottom: 1px solid #232f3e; }
       .scroll { flex: 1; overflow: auto; min-height: 0; }
       table { width: 100%; table-layout: fixed; border-collapse: collapse; }
-      col.c-game { width: 110px; }
-      col.c-level { width: 55px; }
+      col.c-game { width: 100px; }
+      col.c-level { width: 65px; }
       col.c-have { width: 50px; }
       col.c-miss { width: 45px; }
       col.c-advice { width: 115px; }
@@ -842,6 +840,7 @@
       td.num.xp { font-size: 12px; }
       td { border-bottom: 1px solid #232f3e; }
       th { position: sticky; top: 0; background: #2a475e; color: #fff; white-space: nowrap; z-index: 1; font-size: 12.5px; }
+      thead th:nth-child(2) { white-space: normal; line-height: 1.25; font-size: 11px; }
       tbody tr:nth-child(even) { background: rgba(255,255,255,.025); }
       tbody tr:hover { background: rgba(102,192,244,.10); }
       td.num { text-align: right; }
@@ -864,10 +863,8 @@
       .pill-ready { background: #66c0f4; color: #0f1922; }
       .pill-max { background: #d8b26a; color: #0f1922; }
       .pill-warn { background: #3a3f4a; color: #efc58a; }
-      /* Lv.5 推荐标签：满级但仍推荐时，药丸旁的小金字 "(Lv.5)"，只做标注，不挡推荐。 */
-      .lv5-tag { display: inline-block; margin-left: 4px; font-size: 10px; font-weight: 700; color: #d8b26a; white-space: nowrap; vertical-align: middle; }
-      /* 等级列：两行小标签——上行 Lv.N，下行 未合成 / 已合N次 / 已满级。
-         55px 窄列，下行字号 10px 且不加空格（"已合3次"），保证不裁剪、不换行溢出。 */
+      /* 合成次数列：上行是次数（"0 次" / "合过3次" / "5 次"），下行是小字状态
+         （"没合过" / "满级"）。65px 窄列，下行字号 10px，保证不裁剪、不溢出。 */
       td.level { text-align: center; padding: 6px 2px; overflow: visible; }
       .lvl { display: inline-flex; flex-direction: column; align-items: center; gap: 1px; padding: 3px 4px; border-radius: 8px; font-size: 11px; line-height: 1.3; white-space: nowrap; }
       .lvl-top { font-weight: 800; font-size: 12px; }
@@ -901,7 +898,7 @@
     const status = create('div', { class: 'status', role: 'status' }, '点击「扫描」读取此页的卡牌徽章。(Click Scan to read badges on this page.)');
     const summary = create('div', { class: 'summary' }, '尚未扫描 (Not scanned yet)');
     const body = create('tbody');
-    const headings = ['游戏', '等级', '已收集', '缺卡', '建议', '买卡', '掉落物', '盈亏', '经验成本', '缺卡明细'];
+    const headings = ['游戏', '合成次数 (Crafted)', '已收集', '缺卡', '建议', '买卡', '掉落物', '盈亏', '经验成本', '缺卡明细'];
     const table = create('table', {},
       create('colgroup', {},
         create('col', { class: 'c-game' }),
@@ -939,7 +936,7 @@
       create('option', { value: 'xp' }, '攒经验性价比 (XP cost ↑)'),
       create('option', { value: 'sell' }, '卖卡收益降序 (Sell value ↓)'),
       create('option', { value: 'missing' }, '缺卡最少 (Missing ↑)'),
-      create('option', { value: 'level' }, '等级升序 (Level ↑)'),
+      create('option', { value: 'level' }, '合成次数升序 (Crafted ↑)'),
     );
     const filterAll = create('button', { type: 'button', class: 'filter-btn active' }, '全部 (All)');
     const filterCraft = create('button', { type: 'button', class: 'filter-btn' }, '只看值得合 (Craft only)');
@@ -1020,7 +1017,7 @@
       list.sort((a, b) => {
         const A = m(a), B = m(b);
         if (currentSort === 'sell') return B.sell - A.sell || a.name.localeCompare(b.name, 'zh-CN');
-        // 等级升序：没合成过的排最前，Lv.1、Lv.2……依次往后，Lv.5 最后。
+        // 合成次数升序：没合成过的排最前，合过1次、2次……依次往后，合过5次（满级）最后。
         if (currentSort === 'level') return A.level - B.level || a.name.localeCompare(b.name, 'zh-CN');
         if (A.craftable !== B.craftable) return Number(B.craftable) - Number(A.craftable);
         if (currentSort === 'xp') return A.xp - B.xp;
