@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Steam 补卡助手 - Steam Card Helper
 // @namespace    https://github.com/yuguanghang516/steam-card-helper
-// @version      2.4.2
+// @version      2.4.3
 // @description  Steam 徽章补卡助手：扫描徽章页、算补卡成本与合成盈亏。Steam badge helper: scan badges, calculate card costs and crafting profit.
 // @description:zh  Steam 徽章补卡助手：扫描徽章页、算补卡成本与合成盈亏
 // @description:en  Steam badge helper: scan badges, calculate card costs and crafting profit
@@ -202,6 +202,14 @@
         text.match(/(?:已收集|已收集到|收集了)\s*(\d+)\s*(?:\/|张[，, ]*共)\s*(\d+)/u) ||
         text.match(/(\d+)\s*(?:\/|of)\s*(\d+)\s+cards collected/i);
       const ready = Boolean(row.querySelector('.badge_craft_button'));
+      // 徽章等级：已合成过的徽章行内有 "Level N, 100 XP"（中文界面 "等级 N, 100 经验"），
+      // N 就是合成次数（1–5，满级 5）；没合成过的只有收集进度，没有这行，等级为 0。
+      // 必须带 XP/经验锚点：徽章名本身可能含 "Level 1"（如 "Summer Sale 2017 Lvl 1"），
+      // 不带锚点会误判。普通/闪亮各行单独解析，互不干扰；解析不到就按 0 处理，绝不编等级。
+      const levelMatch = text.match(/\bLevel\s+(\d+)\s*,\s*\d+\s*XP/i) ||
+        text.match(/等级\s*(\d+)\s*[，,]\s*\d+\s*经验/);
+      let level = levelMatch ? Number(levelMatch[1]) : 0;
+      if (!Number.isInteger(level) || level < 0 || level > 5) level = 0;
       const totals = counts ? counts.slice(1).map(Number) : [];
       if (!ready && !(totals[1] > 0 && totals[0] <= totals[1])) {
         unrecognized++;
@@ -213,7 +221,7 @@
       url.hash = '';
       url.searchParams.set('l', 'english');
       records.set(key, {
-        appid: match[1], foil, url,
+        appid: match[1], foil, url, level,
         name: clean(title?.textContent) || 'App ' + match[1],
         have: totals[0], total: totals[1], ready: ready || totals[0] === totals[1],
       });
@@ -485,6 +493,9 @@
     const total = result?.total ?? badge.total;
     const need = Number.isInteger(total) && Number.isInteger(have) ? total - have : null;
     const isReady = badge.ready || need === 0;
+    // 等级：0 = 从没合成过，1–4 = 合成过该次数，5 = 已满级，无法再次合成。
+    const level = badge.level ?? 0;
+    const isMaxed = level >= 5;
     let advice = '待检查 (Pending)';
     let adviceCls = '';
     let buyText = '—';
@@ -499,14 +510,25 @@
       adviceCls = 'warn';
       checklist.append(create('div', { class: 'warn' }, result.error));
     } else if (isReady) {
-      advice = '可合成 (Ready)';
-      adviceCls = 'pos';
-      buyText = '¥0.00';
-      dropText = cnyText(DROP_NET);
-      netText = '+' + cnyText(DROP_NET);
-      netCls = 'pos';
-      costForSort = -1;
-      checklist.append(create('div', {}, '已集齐，直接合成 (Complete, ready to craft)'));
+      if (isMaxed) {
+        // Lv.5 已满级：无法再次合成，只标注，不推荐任何操作。
+        advice = '已满级 (Max)';
+        adviceCls = 'max';
+        buyText = '¥0.00';
+        dropText = '—';
+        netText = '—';
+        costForSort = -1;
+        checklist.append(create('div', {}, '已满级 Lv.5，无法再次合成 (Max level, cannot craft again)'));
+      } else {
+        advice = '可合成 (Ready)';
+        adviceCls = 'pos';
+        buyText = '¥0.00';
+        dropText = cnyText(DROP_NET);
+        netText = '+' + cnyText(DROP_NET);
+        netCls = 'pos';
+        costForSort = -1;
+        checklist.append(create('div', {}, '已集齐，直接合成 (Complete, ready to craft)'));
+      }
     } else if (result?.pricedMissing) {
       const cards = result.pricedMissing;
       if (typeof result.buyTotal === 'number') {
@@ -517,7 +539,19 @@
           netText = (result.netVsSell >= 0 ? '+' : '') + cnyText(result.netVsSell);
           netCls = result.netVsSell >= 0 ? 'pos' : 'neg';
         }
-        if (result.worthCraft) { advice = '值得合 (Craft)'; adviceCls = 'pos'; }
+        if (isMaxed) {
+          // Lv.5 已满级：合成已无收益，只能卖散卡；掉落和合成盈亏不适用。
+          // 盈亏列改显示已有散卡能卖多少钱（即推荐操作的收益）。
+          advice = '已满级 (Max)';
+          adviceCls = 'max';
+          dropText = '—';
+          if (typeof result.sellOwned === 'number' && result.sellOwned > 0) {
+            netText = '+' + cnyText(result.sellOwned);
+            netCls = 'pos';
+          } else {
+            netText = '—';
+          }
+        } else if (result.worthCraft) { advice = '值得合 (Craft)'; adviceCls = 'pos'; }
         else { advice = '卖散卡 (Sell)'; adviceCls = 'neg'; }
       } else {
         advice = '待核价 (To price)';
@@ -560,17 +594,26 @@
     tr.dataset.cost = String(costForSort);
     const pillCls = advice.startsWith('值得合') ? 'pill pill-craft'
       : advice.startsWith('卖散卡') ? 'pill pill-sell'
-      : advice.startsWith('可合成') ? 'pill pill-ready' : 'pill pill-warn';
+      : advice.startsWith('可合成') ? 'pill pill-ready'
+      : advice.startsWith('已满级') ? 'pill pill-max' : 'pill pill-warn';
     // pill 分两段渲染：中文一段、英文括号一段，窄了就上下两行，绝不裁剪。
     const adviceMatch = advice.match(/^(.+?)\s*(\([^)]*\))$/);
     const pillChildren = adviceMatch
       ? [create('span', {}, adviceMatch[1]), create('span', { class: 'pill-en' }, adviceMatch[2])]
       : [advice];
     let xpText = '—';
-    if (isReady) xpText = '¥0.00 /100XP';
+    if (isMaxed) xpText = '—'; // Lv.5 已满级：合成不再给经验
+    else if (isReady) xpText = '¥0.00 /100XP';
     else if (result?.xpCost != null && typeof result.xpCost === 'number') xpText = cnyText(result.xpCost) + ' /100XP';
+    // 等级格：Lv.0 未合成（灰）、Lv.1–4 已合 N 次（蓝）、Lv.5 已满级（金）。
+    const lvlCls = level >= 5 ? 'lvl lvl-max' : level > 0 ? 'lvl lvl-done' : 'lvl lvl-none';
+    const lvlSub = level >= 5 ? '已满级' : level > 0 ? '已合' + level + '次' : '未合成';
+    const levelCell = create('td', { class: 'level' }, create('span', { class: lvlCls },
+      create('span', { class: 'lvl-top' }, 'Lv.' + level),
+      create('span', { class: 'lvl-sub' }, lvlSub)));
     tr.append(
       create('td', { class: 'game' }, gameCell),
+      levelCell,
       create('td', { class: 'num' }, total ? have + '/' + total : '—'),
       create('td', { class: 'num' }, need === null ? '—' : String(need)),
       create('td', { class: 'advice' }, create('span', { class: pillCls }, ...pillChildren)),
@@ -585,6 +628,8 @@
 
   async function inspect(badge, controller, quotesFor) {
     let result = {};
+    // Lv.5 已满级：无法再次合成，不给经验；最佳操作是卖散卡。
+    const isMaxedBadge = (badge.level ?? 0) >= 5;
     try {
       const cachedCards = getDetailCache(badge.appid, badge.foil);
       let cards;
@@ -618,15 +663,17 @@
         if (typeof result.buyTotal === 'number') {
           // 合成经济：合成到手 - 买卡，要大于直接卖散卡，才值得合。
           result.craftCash = DROP_NET - result.buyTotal;
-          result.worthCraft = result.craftCash > result.sellOwned;
-          result.bestProfit = result.worthCraft ? result.craftCash : result.sellOwned;
+          result.worthCraft = !isMaxedBadge && result.craftCash > result.sellOwned;
+          result.bestProfit = isMaxedBadge ? result.sellOwned
+            : result.worthCraft ? result.craftCash : result.sellOwned;
           result.netVsSell = result.craftCash - result.sellOwned;
           // 经验成本：攒 100XP 的净花费 = 买卡 + 放弃的散卡卖价 - 合成掉落到手。
-          result.xpCost = result.buyTotal + result.sellOwned - DROP_NET;
+          // Lv.5 已满级不再给经验，经验成本无意义，置 null 让它在攒经验排序里排最后。
+          result.xpCost = isMaxedBadge ? null : result.buyTotal + result.sellOwned - DROP_NET;
         } else {
           result.craftCash = null;
           result.worthCraft = false;
-          result.bestProfit = 0;
+          result.bestProfit = isMaxedBadge ? result.sellOwned : 0;
           result.netVsSell = null;
           result.xpCost = null;
         }
@@ -636,10 +683,10 @@
         result.buyComplete = true;
         result.sellOwned = 0;
         result.craftCash = DROP_NET;
-        result.worthCraft = true;
-        result.bestProfit = DROP_NET;
-        result.netVsSell = DROP_NET;
-        result.xpCost = 0;
+        result.worthCraft = !isMaxedBadge;
+        result.bestProfit = isMaxedBadge ? 0 : DROP_NET;
+        result.netVsSell = isMaxedBadge ? null : DROP_NET;
+        result.xpCost = isMaxedBadge ? null : 0;
       }
     } catch (error) {
       if (controller.signal.aborted) return null;
@@ -768,7 +815,8 @@
       .summary { border-bottom: 1px solid #232f3e; }
       .scroll { flex: 1; overflow: auto; min-height: 0; }
       table { width: 100%; table-layout: fixed; border-collapse: collapse; }
-      col.c-game { width: 120px; }
+      col.c-game { width: 110px; }
+      col.c-level { width: 55px; }
       col.c-have { width: 50px; }
       col.c-miss { width: 45px; }
       col.c-advice { width: 115px; }
@@ -776,7 +824,7 @@
       col.c-drop { width: 65px; }
       col.c-net { width: 70px; }
       col.c-xp { width: 105px; }
-      col.c-detail { width: auto; min-width: 180px; }
+      col.c-detail { width: auto; min-width: 175px; }
       /* v2.4.1 的教训：td/th 通用的 overflow: hidden 会把比格子宽的内容
          直接裁掉——建议 pill「卖散卡 (Sell)」左右都被切了一块，¥ 价也被切。
          所以这里去掉通用裁剪，只在游戏名（故意省略号）和表头保留裁剪；
@@ -810,7 +858,17 @@
       .pill-craft { background: #90ba3c; color: #0f1922; }
       .pill-sell { background: #4a2b2b; color: #f2b8b5; }
       .pill-ready { background: #66c0f4; color: #0f1922; }
+      .pill-max { background: #d8b26a; color: #0f1922; }
       .pill-warn { background: #3a3f4a; color: #efc58a; }
+      /* 等级列：两行小标签——上行 Lv.N，下行 未合成 / 已合N次 / 已满级。
+         55px 窄列，下行字号 10px 且不加空格（"已合3次"），保证不裁剪、不换行溢出。 */
+      td.level { text-align: center; padding: 6px 2px; overflow: visible; }
+      .lvl { display: inline-flex; flex-direction: column; align-items: center; gap: 1px; padding: 3px 4px; border-radius: 8px; font-size: 11px; line-height: 1.3; white-space: nowrap; }
+      .lvl-top { font-weight: 800; font-size: 12px; }
+      .lvl-sub { font-size: 10px; opacity: .85; }
+      .lvl-none { background: #2a475e; color: #8f98a3; }
+      .lvl-done { background: #1c3a5c; color: #66c0f4; }
+      .lvl-max { background: #3a2f14; color: #d8b26a; }
       .cards { font-size: 12px; }
       .details { display: flex; flex-wrap: wrap; gap: 4px; max-height: 96px; overflow-y: auto; padding-right: 2px; scrollbar-width: thin; scrollbar-color: #3a5a7a #1b2838; }
       .details::-webkit-scrollbar { width: 8px; }
@@ -836,10 +894,11 @@
     const status = create('div', { class: 'status', role: 'status' }, '点击「扫描」读取此页的卡牌徽章。(Click Scan to read badges on this page.)');
     const summary = create('div', { class: 'summary' }, '尚未扫描 (Not scanned yet)');
     const body = create('tbody');
-    const headings = ['游戏', '已收集', '缺卡', '建议', '买卡', '掉落物', '盈亏', '经验成本', '缺卡明细'];
+    const headings = ['游戏', '等级', '已收集', '缺卡', '建议', '买卡', '掉落物', '盈亏', '经验成本', '缺卡明细'];
     const table = create('table', {},
       create('colgroup', {},
         create('col', { class: 'c-game' }),
+        create('col', { class: 'c-level' }),
         create('col', { class: 'c-have' }),
         create('col', { class: 'c-miss' }),
         create('col', { class: 'c-advice' }),
@@ -872,8 +931,8 @@
       create('option', { value: 'buy' }, '买卡花费升序 (Buy cost ↑)'),
       create('option', { value: 'xp' }, '攒经验性价比 (XP cost ↑)'),
       create('option', { value: 'sell' }, '卖卡收益降序 (Sell value ↓)'),
-      create('option', { value: 'profit' }, '合成盈亏降序 (Profit ↓)'),
       create('option', { value: 'missing' }, '缺卡最少 (Missing ↑)'),
+      create('option', { value: 'level' }, '等级升序 (Level ↑)'),
     );
     const filterAll = create('button', { type: 'button', class: 'filter-btn active' }, '全部 (All)');
     const filterCraft = create('button', { type: 'button', class: 'filter-btn' }, '只看值得合 (Craft only)');
@@ -923,10 +982,17 @@
     function metricFor(badge, result) {
       const r = result || {};
       const ready = badge.ready || r.missing?.length === 0;
+      const level = badge.level ?? 0;
+      const maxed = level >= 5;
       return {
         ready,
+        // 已满级徽章无法再次合成，排序时不把它当成“可合成”钉在前面。
+        craftable: ready && !maxed,
+        level,
+        maxed,
         cost: typeof r.buyTotal === 'number' ? r.buyTotal : Infinity,
-        xp: ready ? 0 : (typeof r.xpCost === 'number' ? r.xpCost : Infinity),
+        // Lv.5 已满级：合成不再给经验，攒经验排序里排最后。
+        xp: maxed ? Infinity : ready ? 0 : (typeof r.xpCost === 'number' ? r.xpCost : Infinity),
         sell: typeof r.sellOwned === 'number' ? r.sellOwned : 0,
         profit: typeof r.netVsSell === 'number' ? r.netVsSell : -Infinity,
         missing: typeof r.missing?.length === 'number' ? r.missing.length : (badge.total - badge.have),
@@ -948,8 +1014,9 @@
       list.sort((a, b) => {
         const A = m(a), B = m(b);
         if (currentSort === 'sell') return B.sell - A.sell || a.name.localeCompare(b.name, 'zh-CN');
-        if (currentSort === 'profit') return B.profit - A.profit || a.name.localeCompare(b.name, 'zh-CN');
-        if (A.ready !== B.ready) return Number(B.ready) - Number(A.ready);
+        // 等级升序：没合成过的排最前，Lv.1、Lv.2……依次往后，Lv.5 最后。
+        if (currentSort === 'level') return A.level - B.level || a.name.localeCompare(b.name, 'zh-CN');
+        if (A.craftable !== B.craftable) return Number(B.craftable) - Number(A.craftable);
         if (currentSort === 'xp') return A.xp - B.xp;
         if (currentSort === 'missing') return A.missing - B.missing;
         return A.cost - B.cost;
@@ -1041,6 +1108,7 @@
         const totalBest = [...results.values()].reduce((s, r) =>
           s + (typeof r.bestProfit === 'number' ? r.bestProfit : 0), 0);
         const pricedCount = [...results.values()].filter((r) => typeof r.buyTotal === 'number').length;
+        const maxedCount = scan.badges.filter((badge) => (badge.level ?? 0) >= 5).length;
         statBadges.textContent = String(scan.badges.length);
         statReady.textContent = String(nowReady);
         statMissing.textContent = String(missingCount);
@@ -1048,7 +1116,7 @@
         summary.textContent = '已识别 ' + scan.badges.length + ' 套 (Badges) · 已齐 ' + nowReady +
           ' 套 (Ready) · 缺 ' + missingCount + ' 张 (Missing) · 值得合 ' + craftCount +
           ' 个 (Craft) · 按建议操作总收益 ' + cnyText(totalBest) + ' (Total best profit)' +
-          ' · 可完整核价 ' + pricedCount + ' 套';
+          ' · 可完整核价 ' + pricedCount + ' 套 · 已满级 ' + maxedCount + ' 套 (Maxed)';
         const resultText = scan.badges.length
           ? '已扫描 ' + scan.pages + ' 页，检查 ' + finished + '/' + pending.length + ' 套待补卡徽章'
           : '这次没有识别到可统计的卡组，请确认页面展示了收集进度';
