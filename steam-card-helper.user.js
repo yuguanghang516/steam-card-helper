@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Steam 补卡助手 - Steam Card Helper
 // @namespace    https://github.com/yuguanghang516/steam-card-helper
-// @version      2.5.0
+// @version      2.5.1
 // @description  Steam 徽章补卡助手：扫描徽章页、核对卡价与合成成本。Steam badge helper: scan badges and compare card prices and crafting costs.
 // @description:zh  Steam 徽章补卡助手：扫描徽章页、核对卡价与合成成本
 // @description:en  Steam badge helper: scan badges and compare card prices and crafting costs
@@ -427,6 +427,7 @@
     let advice = '待检查 (Pending)';
     let pill = 'pill-warn';
     if (data.maxed) { advice = '已满级 (Maxed)'; pill = 'pill-max'; }
+    else if (data.state === 'noCards') advice = '无卡组 (No card set)';
     else if (data.state === 'verify') advice = '请核实等级 (Verify level)';
     else if (data.ready) { advice = '已集齐 (Ready)'; pill = 'pill-ready'; }
     else if (data.craft) { advice = '值得合 (Craft)'; pill = 'pill-craft'; }
@@ -450,15 +451,17 @@
       }
       checklist.append(details, link(marketUrl(badge.appid), '到市场核对 (Check market)', 'market'));
     }
+    if (data.state === 'noCards') checklist.append(create('div', {}, 'Steam 未提供可补的卡牌'));
     if (result?.error) checklist.append(create('div', { class: 'warn' }, result.error));
     if (result?.changed) checklist.append(create('div', { class: 'warn' }, '进度以详情页为准 (Progress per detail page)'));
 
     const level = data.level;
     const levelClass = data.maxed ? 'lvl-max' : level > 0 ? 'lvl-done' : 'lvl-none';
-    const levelCount = create('span', { class: 'lvl-top' }, level == null ? '—' : level + ' 次');
+    const levelText = data.state === 'noCards' ? 'Lv.' + level : level + ' 次';
+    const levelCount = create('span', { class: 'lvl-top' }, level == null ? '—' : levelText);
     const levelLabel = create('span', { class: 'lvl ' + levelClass }, levelCount);
     if (data.maxed) levelLabel.append(create('span', { class: 'lvl-sub' }, '满级'));
-    else if (level != null && data.state !== 'verify' && data.state !== 'failed') {
+    else if (level != null && (data.state === 'open' || data.state === 'ready')) {
       levelLabel.append(create('span', { class: 'lvl-sub' }, '下一级 Lv.' + (level + 1)));
       const remaining = (badge.foil ? 1 : 5) - level;
       if (remaining > 0) levelLabel.title = '还可合成 ' + remaining + ' 次';
@@ -501,6 +504,12 @@
       result.level = page.doc.querySelector('.badge_info_description')
         ? badgeLevel(page.doc) ?? badge.level : badge.level;
       result.state = badgeState(page.doc, result.level, badge.foil);
+      const cardSet = page.doc.querySelector('.badge_gamecard_page .badge_card_set_cards');
+      if (result.state !== 'ready' && result.level > 0 && cardSet &&
+          !cardSet.querySelector('.badge_card_set_card')) {
+        result.state = 'noCards';
+        return result;
+      }
       if (result.state === 'maxed' || result.state === 'verify') return result;
 
       const cards = parseCards(page.doc);
@@ -756,7 +765,7 @@
     const summary = create('div', { class: 'summary' }, '尚未扫描 (Not scanned yet)');
     const body = create('tbody');
     const headings = ['游戏', '合成次数 (Crafted)', '已收集', '缺卡', '建议', '补卡 (¥)', '散卡参考 (¥)',
-      '合成差额 (¥)', '经验成本', '缺卡明细'];
+      '合成差额', '经验成本', '缺卡明细'];
     const table = create('table', {},
       create('colgroup', {},
         create('col', { class: 'c-game' }),
@@ -868,13 +877,19 @@
         ? Infinity : (by === 'sell' ? -row[field] : row[field]);
       visible = visible.sort((a, b) => sortValue(a) - sortValue(b) ||
         a.badge.name.localeCompare(b.badge.name, 'zh-CN'));
-      if (render) body.replaceChildren(...visible.map(({ badge, result }) => rowFor(badge, result, drop)));
+      if (render) {
+        const visibleRows = visible.map(({ badge, result }) => rowFor(badge, result, drop));
+        if (!visibleRows.length && rows.length) {
+          visibleRows.push(create('tr', {}, create('td', { colspan: String(headings.length) }, '没有符合筛选条件的徽章')));
+        }
+        body.replaceChildren(...visibleRows);
+      }
 
       const ready = rows.filter((row) => row.ready).length;
       const open = rows.filter((row) => row.state === 'open' || row.state === 'ready');
       const missing = open.reduce((sum, row) => sum + (row.need ?? 0), 0);
-      const unknown = rows.filter((row) => row.state === 'failed' ||
-        row.state === 'verify' || (!row.maxed && row.need === null)).length;
+      const unknown = rows.filter((row) => !row.maxed && row.state !== 'noCards' && row.need === null).length;
+      const noCards = rows.filter((row) => row.state === 'noCards').length;
       const craft = rows.filter((row) => row.craft).length;
       const priced = open.filter((row) => !row.ready && row.cost !== null).length;
       const maxed = rows.filter((row) => row.maxed).length;
@@ -886,6 +901,7 @@
         '显示 ' + visible.length + '/' + rows.length + ' 套',
         '完整核价 ' + priced + ' 套',
         '已满级 ' + maxed + ' 套',
+        noCards ? '无卡组 ' + noCards + ' 枚' : '',
         unknown ? unknown + ' 套进度待确认' : '',
       ].filter(Boolean).join(' · ');
     }

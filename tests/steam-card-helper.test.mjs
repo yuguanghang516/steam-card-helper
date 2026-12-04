@@ -99,6 +99,7 @@ function setup(variant, live) {
       row('5', 'Partial prices', { progress: '0 of 2' }) +
       row('6', 'Ready button', { ready: true }) +
       row('10', 'Full progress', { progress: '已收集 5 / 5' }) +
+      row('11', 'Points badge', { level: 1 }) +
       '<div style="height: 2000px"></div>' +
       row('3', 'Below fold', { progress: '0 of 2' }));
   }
@@ -131,6 +132,7 @@ function setup(variant, live) {
       if (game === '5') return respond(cards([['A', 0], ['C', 0]]));
       if (game === '6') return respond('<a class="badge_craft_button">Ready</a>');
       if (game === '10') return respond('<p>Temporary Steam error</p>');
+      if (game === '11') return respond('<div class="badge_gamecard_page"><div class="badge_card_set_cards"></div></div>');
       return respond(cards([['A', 1], ['B', 1]]));
     }
     if (url.pathname === '/market/search') {
@@ -222,11 +224,14 @@ async function scenarios(variant, width) {
       check(document.querySelector('#badge_gamebadge_3_0_0').getBoundingClientRect().top > innerHeight,
         'Fixture has a badge outside the viewport');
       await scan();
-      check(rows().length === 8, 'Single-page scan includes below-fold rows and both variants');
+      check(rows().length === 9, 'Single-page scan includes below-fold rows and both variants');
       check(row('Below fold').textContent.includes('已集齐'), 'Card quantities detect ready sets');
       check(row('Ready button').textContent.includes('已集齐'), 'A Steam craft button preserves ready status');
       check(row('Ready button').cells[3].textContent === '0', 'A ready badge reports zero missing cards');
       check(row('Full progress').textContent.includes('已集齐'), 'Complete list progress survives a detail read failure');
+      check(row('Points badge').textContent.includes('无卡组') && !row('Points badge').textContent.includes('读取失败'),
+        'An earned badge with an explicitly empty card section is not a read failure');
+      check(get('.summary').textContent.includes('无卡组 1 枚'), 'The summary accounts for earned badges without cards');
       check(row('Four crafts').textContent.includes('下一级 Lv.5'), 'Craft count determines next level');
       check(row('Four crafts').querySelector('.lvl').title === '还可合成 1 次', 'Craft count shows remaining upgrades');
       check(row('Maxed regular').textContent.includes('已满级'), 'Ordinary level five is maxed');
