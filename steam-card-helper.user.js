@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Steam 补卡助手 - Steam Card Helper
 // @namespace    https://github.com/yuguanghang516/steam-card-helper
-// @version      2.3.0
+// @version      2.4.0
 // @description  Steam 徽章补卡助手：扫描徽章页、算补卡成本与合成盈亏。Steam badge helper: scan badges, calculate card costs and crafting profit.
 // @description:zh  Steam 徽章补卡助手：扫描徽章页、算补卡成本与合成盈亏
 // @description:en  Steam badge helper: scan badges, calculate card costs and crafting profit
@@ -26,10 +26,12 @@
 
   const ownerPath = location.pathname.replace(/\/badges\/?$/, '');
   const maxPages = 30;
-  const priceTtl = 20 * 60 * 1000;
+  const priceTtl = 60 * 60 * 1000; // 市场价缓存 60 分钟
   const cacheKey = 'steam-card-helper:market:v2';
   const panelKey = 'steam-card-helper:panel:v2';
   const fxCacheKey = 'steam-card-helper:fx:v2';
+  const detailCacheKey = 'steam-card-helper:detail:v2';
+  const detailTtl = 10 * 60 * 1000; // 详情页缓存 10 分钟
 
   // 合成经济（来自修复版 v2.2，勿删）：
   // 合成一套徽章掉 1 表情 + 1 背景，市场价合计约 ¥0.60（毛价），
@@ -92,6 +94,33 @@
     return major * rate;
   }
   const cnyText = (v) => '¥' + v.toFixed(2);
+
+  // 汇率预取：扫描开始时并行加载，不阻塞徽章列表；第一次需要换算时再 await。
+  let fxReadyPromise = null;
+  function ensureFx() {
+    if (!fxReadyPromise) fxReadyPromise = loadFx();
+    return fxReadyPromise;
+  }
+
+  // 详情页缓存：10 分钟内重扫不再抓详情页。
+  function getDetailCache(appid, foil) {
+    try {
+      const all = JSON.parse(localStorage.getItem(detailCacheKey) || '{}');
+      const v = all[appid + ':' + Number(foil)];
+      return v && Date.now() - v.t < detailTtl && Array.isArray(v.cards) ? v.cards : null;
+    } catch { return null; }
+  }
+  function setDetailCache(appid, foil, cards) {
+    try {
+      const all = JSON.parse(localStorage.getItem(detailCacheKey) || '{}');
+      all[appid + ':' + Number(foil)] = { t: Date.now(), cards };
+      const keys = Object.keys(all);
+      if (keys.length > 200) {
+        keys.sort((a, b) => all[a].t - all[b].t).slice(0, keys.length - 200).forEach((k) => delete all[k]);
+      }
+      localStorage.setItem(detailCacheKey, JSON.stringify(all));
+    } catch {}
+  }
 
   function cachedQuotes() {
     try {
@@ -311,7 +340,7 @@
 
   // ══════════════ 市场翻页取价（合并版新增，GPT 版缺失） ══════════════
   // 按 start=0,10,20,… 翻页，直到某页不足 10 条、或已找齐这套卡、
-  // 或某页没有新增条目为止。页与页之间延迟 700ms + 随机 600ms，
+  // 或某页没有新增条目为止。页与页之间延迟 250ms + 随机 250ms，
   // 429 按 5s × 尝试次数退避重试，最多 3 次；只有第一页失败才抛错，
   // 后续页失败则保留已拿到的数据，不丢掉整套徽章。
   async function fetchMarketListings(appid, expectedCount, foil, controller) {
@@ -320,7 +349,7 @@
     const maxStart = 120;
     for (let start = 0; start < maxStart; start += pageSize) {
       controller.signal.throwIfAborted();
-      if (start > 0) await sleep(700 + Math.random() * 600);
+      if (start > 0) await sleep(250 + Math.random() * 250);
       let doc = null;
       let ok = false;
       let lastErr = null;
@@ -443,7 +472,8 @@
   }
 
   function rowFor(badge, result) {
-    const title = link(badge.url, badge.name + (badge.foil ? '（闪亮）' : ''));
+    const title = link(badge.url, badge.name);
+    if (badge.foil) title.append(create('span', { class: 'foil-tag' }, '闪亮 FOIL'));
     const checklist = create('td', { class: 'cards' });
     const have = result?.have ?? badge.have;
     const total = result?.total ?? badge.total;
@@ -490,7 +520,7 @@
         dropText = cnyText(DROP_NET);
       }
       for (const card of cards) {
-        checklist.append(create('div', {}, cardDetailLine(card)));
+        checklist.append(create('span', { class: 'chip' }, cardDetailLine(card)));
       }
       if (result.error) {
         checklist.append(create('div', { class: 'warn' }, result.error));
@@ -506,14 +536,21 @@
     const cls = (badge.foil ? 'foil' : '') + (isReady ? ' done' : '');
     const tr = create('tr', { class: cls.trim() });
     tr.dataset.cost = String(costForSort);
+    const pillCls = advice.startsWith('值得合') ? 'pill pill-craft'
+      : advice.startsWith('卖散卡') ? 'pill pill-sell'
+      : advice.startsWith('可合成') ? 'pill pill-ready' : 'pill pill-warn';
+    let xpText = '—';
+    if (isReady) xpText = '¥0.00 /100XP';
+    else if (result?.xpCost != null && typeof result.xpCost === 'number') xpText = cnyText(result.xpCost) + ' /100XP';
     tr.append(
       create('td', {}, title),
       create('td', { class: 'num' }, total ? have + '/' + total : '—'),
       create('td', { class: 'num' }, need === null ? '—' : String(need)),
-      create('td', { class: adviceCls }, advice),
+      create('td', {}, create('span', { class: pillCls }, advice)),
       create('td', { class: 'num' }, buyText),
       create('td', { class: 'num' }, dropText),
       create('td', { class: 'num ' + netCls }, netText),
+      create('td', { class: 'num' }, xpText),
       checklist,
     );
     return tr;
@@ -522,12 +559,21 @@
   async function inspect(badge, controller, quotesFor) {
     let result = {};
     try {
-      const page = await readPage(badge.url, controller);
-      if (page.url.pathname.replace(/\/$/, '') !== badge.url.pathname.replace(/\/$/, '') ||
-          (page.url.searchParams.get('border') === '1') !== badge.foil) {
-        throw new Error('详情页跳转了，无法确认卡组');
+      const cachedCards = getDetailCache(badge.appid, badge.foil);
+      let cards;
+      if (cachedCards && (!badge.total || cachedCards.length === badge.total)) {
+        cards = cachedCards;
+      } else {
+        const page = await readPage(badge.url, controller);
+        if (page.url.pathname.replace(/\/$/, '') !== badge.url.pathname.replace(/\/$/, '') ||
+            (page.url.searchParams.get('border') === '1') !== badge.foil) {
+          throw new Error('详情页跳转了，无法确认卡组');
+        }
+        cards = parseCards(page.doc);
+        setDetailCache(badge.appid, badge.foil, cards);
       }
-      const cards = parseCards(page.doc);
+      // 汇率在扫描开始时已并行预取；这里第一次需要换算时等它回来，不阻塞徽章列表。
+      await ensureFx();
       const have = cards.filter((card) => card.owned).length;
       const missing = cards.filter((card) => !card.owned);
       result = { have, total: cards.length, missing, changed: have !== badge.have || cards.length !== badge.total, cards };
@@ -548,11 +594,14 @@
           result.worthCraft = result.craftCash > result.sellOwned;
           result.bestProfit = result.worthCraft ? result.craftCash : result.sellOwned;
           result.netVsSell = result.craftCash - result.sellOwned;
+          // 经验成本：攒 100XP 的净花费 = 买卡 + 放弃的散卡卖价 - 合成掉落到手。
+          result.xpCost = result.buyTotal + result.sellOwned - DROP_NET;
         } else {
           result.craftCash = null;
           result.worthCraft = false;
           result.bestProfit = 0;
           result.netVsSell = null;
+          result.xpCost = null;
         }
       } else {
         result.pricedMissing = [];
@@ -563,6 +612,7 @@
         result.worthCraft = true;
         result.bestProfit = DROP_NET;
         result.netVsSell = DROP_NET;
+        result.xpCost = 0;
       }
     } catch (error) {
       if (controller.signal.aborted) return null;
@@ -645,59 +695,125 @@
     const style = create('style', {}, `
       :host { all: initial; }
       * { box-sizing: border-box; }
-      button, a, input { font: inherit; }
-      button { border: 1px solid #58776b; border-radius: 6px; background: #25453b; color: #eff9f4; padding: 5px 10px; cursor: pointer; }
-      button:hover { background: #365c50; }
+      button, a, input, select { font: inherit; }
+      button { border: 1px solid #3d5a73; border-radius: 8px; background: #2a475e; color: #d6e2ec; padding: 6px 12px; cursor: pointer; }
+      button:hover { background: #3d5a73; }
       button:disabled { opacity: .55; cursor: default; }
-      :focus-visible { outline: 2px solid #8bd8b8; outline-offset: 2px; }
+      button.go { background: #66c0f4; border-color: #66c0f4; color: #0f1922; font-weight: 700; }
+      button.go:hover { background: #8fd0f5; }
+      :focus-visible { outline: 2px solid #66c0f4; outline-offset: 2px; }
       .panel, .show { position: fixed; right: 12px; bottom: 12px; z-index: 2147483647; }
-      .panel { display: flex; flex-direction: column; width: min(820px, calc(100vw - 24px)); height: min(560px, calc(100vh - 24px)); max-width: calc(100vw - 12px); max-height: calc(100vh - 12px); min-width: min(280px, calc(100vw - 12px)); min-height: min(220px, calc(100vh - 12px)); resize: both; color: #e8f0ec; background: #151e1a; border: 1px solid #52675e; border-radius: 12px; overflow: hidden; box-shadow: 0 10px 35px #0008; font: 13px/1.45 "Segoe UI", system-ui, sans-serif; }
-      .show { font: 600 13px/1.45 "Segoe UI", system-ui, sans-serif; }
+      .panel { display: flex; flex-direction: column; width: min(880px, calc(100vw - 24px)); height: min(600px, calc(100vh - 24px)); max-width: calc(100vw - 12px); max-height: calc(100vh - 12px); min-width: min(320px, calc(100vw - 12px)); min-height: min(240px, calc(100vh - 12px)); resize: both; color: #d6e2ec; background: #171d29; border: 1px solid #2a475e; border-radius: 14px; overflow: hidden; box-shadow: 0 14px 44px #000a; font: 13.5px/1.5 "Segoe UI", system-ui, sans-serif; }
+      .show { font: 700 13px/1.5 "Segoe UI", system-ui, sans-serif; background: #66c0f4; color: #0f1922; border: 0; border-radius: 999px; padding: 10px 18px; box-shadow: 0 6px 20px #0008; }
+      .show:hover { background: #8fd0f5; }
       [hidden] { display: none !important; }
-      header, .options, .status, .summary, footer { padding: 8px 12px; border-bottom: 1px solid #33473e; }
-      header { display: flex; gap: 6px; align-items: center; background: #21332b; cursor: move; touch-action: none; user-select: none; }
-      strong { flex: 1; font-size: 14px; }
-      .options { display: flex; flex-wrap: wrap; gap: 6px 12px; color: #c3d6cd; }
-      label { display: inline-flex; align-items: center; gap: 4px; }
-      .status, .summary, footer { color: #b6cec2; }
+      header { display: flex; gap: 8px; align-items: center; background: #1b2838; padding: 10px 14px; cursor: move; touch-action: none; user-select: none; border-bottom: 1px solid #2a475e; }
+      strong { flex: 1; font-size: 15px; color: #fff; }
+      .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; padding: 12px 12px 4px; background: #171d29; }
+      .stat { background: #2a475e; border: 1px solid #3d5a73; border-radius: 10px; padding: 10px 12px; }
+      .stat-num { font-size: 22px; font-weight: 800; color: #fff; line-height: 1.2; font-variant-numeric: tabular-nums; }
+      .stat-label { font-size: 11px; color: #8f98a3; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .options { display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 8px 12px; color: #c3d6cd; }
+      label { display: inline-flex; align-items: center; gap: 5px; }
+      .sort-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 12px; border-top: 1px solid #232f3e; }
+      .sort-row label { color: #8f98a3; font-size: 12px; }
+      select.sort-select { background: #2a475e; color: #d6e2ec; border: 1px solid #3d5a73; border-radius: 8px; padding: 5px 8px; cursor: pointer; }
+      .filter-btn { border-radius: 999px; padding: 4px 12px; font-size: 12px; }
+      .filter-btn.active { background: #66c0f4; border-color: #66c0f4; color: #0f1922; font-weight: 700; }
+      .progress-wrap { padding: 0 12px 4px; }
+      .progress { height: 6px; background: #2a475e; border-radius: 3px; overflow: hidden; }
+      .progress-fill { height: 100%; width: 0%; background: #66c0f4; border-radius: 3px; transition: width .25s ease; }
+      .status, .summary { padding: 6px 12px; color: #8f98a3; font-size: 12px; }
+      .summary { border-bottom: 1px solid #232f3e; }
       .scroll { flex: 1; overflow: auto; min-height: 0; }
-      table { width: 100%; min-width: 720px; border-collapse: collapse; }
-      td, th { border-bottom: 1px solid #2d4037; padding: 6px 9px; text-align: left; vertical-align: top; }
-      th { position: sticky; top: 0; background: #24362e; white-space: nowrap; }
+      table { width: 100%; min-width: 780px; border-collapse: collapse; }
+      td, th { padding: 10px 12px; text-align: left; vertical-align: top; }
+      td { border-bottom: 1px solid #232f3e; }
+      th { position: sticky; top: 0; background: #2a475e; color: #fff; white-space: nowrap; z-index: 1; font-size: 12.5px; }
+      tbody tr:nth-child(even) { background: rgba(255,255,255,.025); }
+      tbody tr:hover { background: rgba(102,192,244,.10); }
+      td.num { text-align: right; }
       .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
-      .pos { color: #6fcf97; }
+      .pos { color: #90ba3c; }
       .neg { color: #e0776a; }
-      a { color: #9fdfc3; text-decoration: underline; text-underline-offset: 2px; }
-      .foil td:first-child a { color: #f2cb7d; }
-      tr.done { opacity: .5; }
-      .cards { min-width: 155px; overflow-wrap: anywhere; font-size: 12px; }
-      .market { display: inline-block; margin-top: 3px; }
+      a { color: #66c0f4; text-decoration: none; }
+      a:hover { text-decoration: underline; }
+      .foil-tag { display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px; background: #3a2f14; color: #d8b26a; font-size: 11px; font-weight: 700; vertical-align: 1px; }
+      .foil td:first-child a { color: #d8b26a; }
+      tr.done { opacity: .55; }
+      .pill { display: inline-block; padding: 3px 11px; border-radius: 999px; font-size: 12px; font-weight: 700; white-space: nowrap; }
+      .pill-craft { background: #90ba3c; color: #0f1922; }
+      .pill-sell { background: #4a2b2b; color: #f2b8b5; }
+      .pill-ready { background: #66c0f4; color: #0f1922; }
+      .pill-warn { background: #3a3f4a; color: #efc58a; }
+      .cards { min-width: 230px; overflow-wrap: anywhere; font-size: 12px; line-height: 1.7; }
+      .chip { display: inline-block; background: #2a475e; border: 1px solid #3d5a73; border-radius: 7px; padding: 2px 8px; margin: 2px 4px 2px 0; }
+      .chip a { color: #9fdfc3; }
+      .market { display: inline-block; margin-top: 4px; font-size: 12px; }
       .warn { color: #efc58a; }
-      footer { font-size: 12px; border: 0; border-top: 1px solid #33473e; }
-      @media (max-width: 390px) { header { padding-inline: 8px; } header button { padding-inline: 6px; } }
-    `);
+      footer { font-size: 12px; color: #8f98a3; line-height: 1.6; padding: 10px 14px; border-top: 1px solid #232f3e; }
+      footer div + div { margin-top: 2px; }
+      @media (max-width: 560px) { .stats { grid-template-columns: repeat(2, 1fr); } header { padding-inline: 10px; } header button { padding-inline: 8px; } }
+`);
     const show = create('button', { type: 'button', class: 'show' }, 'Steam 补卡助手');
-    const start = create('button', { type: 'button' }, '扫描 (Scan)');
+    const start = create('button', { type: 'button', class: 'go' }, '扫描 (Scan)');
     const hide = create('button', { type: 'button' }, '收起 (Hide)');
     const allPages = create('input', { type: 'checkbox' });
     const fresh = create('input', { type: 'checkbox' });
+    const fast = create('input', { type: 'checkbox' });
     const status = create('div', { class: 'status', role: 'status' }, '点击「扫描」读取此页的卡牌徽章。(Click Scan to read badges on this page.)');
     const summary = create('div', { class: 'summary' }, '尚未扫描 (Not scanned yet)');
     const body = create('tbody');
-    const headings = ['游戏', '已收集', '缺卡', '建议', '买卡', '掉落物', '盈亏', '缺卡明细'];
+    const headings = ['游戏', '已收集', '缺卡', '建议', '买卡', '掉落物', '盈亏', '经验成本', '缺卡明细'];
     const table = create('table', {}, create('thead', {}, create('tr', {},
       ...headings.map((heading) => create('th', { scope: 'col' }, heading))
     )), body);
+    // ── 顶部 4 张统计卡片 ──
+    const statBadges = create('div', { class: 'stat-num' }, '—');
+    const statReady = create('div', { class: 'stat-num' }, '—');
+    const statMissing = create('div', { class: 'stat-num' }, '—');
+    const statCraft = create('div', { class: 'stat-num' }, '—');
+    const stats = create('div', { class: 'stats' },
+      create('div', { class: 'stat' }, statBadges, create('div', { class: 'stat-label' }, '徽章总数 (Badges)')),
+      create('div', { class: 'stat' }, statReady, create('div', { class: 'stat-label' }, '已齐 (Ready)')),
+      create('div', { class: 'stat' }, statMissing, create('div', { class: 'stat-label' }, '缺卡 (Missing)')),
+      create('div', { class: 'stat' }, statCraft, create('div', { class: 'stat-label' }, '值得合 (Craft)')),
+    );
+    // ── 进度条 ──
+    const progressFill = create('div', { class: 'progress-fill' });
+    const progressWrap = create('div', { class: 'progress-wrap' },
+      create('div', { class: 'progress' }, progressFill));
+    // ── 排序 + 筛选 ──
+    const sortSelect = create('select', { class: 'sort-select', 'aria-label': '排序方式 (Sort by)' },
+      create('option', { value: 'buy' }, '买卡花费升序 (Buy cost ↑)'),
+      create('option', { value: 'xp' }, '攒经验性价比 (XP cost ↑)'),
+      create('option', { value: 'sell' }, '卖卡收益降序 (Sell value ↓)'),
+      create('option', { value: 'profit' }, '合成盈亏降序 (Profit ↓)'),
+      create('option', { value: 'missing' }, '缺卡最少 (Missing ↑)'),
+    );
+    const filterAll = create('button', { type: 'button', class: 'filter-btn active' }, '全部 (All)');
+    const filterCraft = create('button', { type: 'button', class: 'filter-btn' }, '只看值得合 (Craft only)');
+    const filterSell = create('button', { type: 'button', class: 'filter-btn' }, '只看卖散卡 (Sell only)');
+    const sortRow = create('div', { class: 'sort-row' },
+      create('label', {}, '排序 (Sort) ', sortSelect),
+      filterAll, filterCraft, filterSell,
+    );
     const bar = create('header', {}, create('strong', {}, 'Steam 补卡助手 (Steam Card Helper)'), start, hide);
     const panel = create('section', { class: 'panel', 'aria-label': 'Steam 补卡助手', hidden: '' },
       bar,
+      stats,
       create('div', { class: 'options' },
         create('label', {}, allPages, '从第 1 页扫描全部徽章 (Scan all pages)'),
         create('label', {}, fresh, '重新取价 (Refresh prices)'),
+        create('label', {}, fast, '只扫当前页 (Fast, current page only)'),
       ),
-      status, summary,
+      sortRow,
+      status, progressWrap, summary,
       create('div', { class: 'scroll', tabindex: '0', 'aria-label': '缺卡和市场报价' }, table),
-      create('footer', {}, '报价为 Steam 当前在售最低参考价，已换算人民币，缓存最多 20 分钟。掉落物按到手价 ¥0.51 算（已扣 15% 手续费）。* = 同游戏均价估算。Prices are Steam\'s lowest listings, converted to CNY, cached up to 20 min. Drop value is net ¥0.51 after 15% fee. * = average estimate.')
+      create('footer', {},
+        create('div', {}, '报价为 Steam 当前在售最低参考价，已换算人民币，缓存最多 60 分钟。掉落物按到手价 ¥0.51 算（已扣 15% 手续费）。* = 同游戏均价估算。'),
+        create('div', {}, 'Prices are the lowest listings on Steam, converted to CNY, cached up to 60 min. Drop value is net ¥0.51 after 15% fee. * = average estimate.'),
+      ),
     );
     shadow.append(style, show, panel);
     document.body.append(host);
@@ -715,6 +831,58 @@
       show.focus();
     });
 
+    // ── 排序 / 筛选状态：只对已扫出的数据重排，不重新扫描 ──
+    let currentBadges = [];
+    let currentResults = new Map();
+    let currentSort = 'buy';
+    let currentFilter = 'all';
+    function metricFor(badge, result) {
+      const r = result || {};
+      const ready = badge.ready || r.missing?.length === 0;
+      return {
+        ready,
+        cost: typeof r.buyTotal === 'number' ? r.buyTotal : Infinity,
+        xp: ready ? 0 : (typeof r.xpCost === 'number' ? r.xpCost : Infinity),
+        sell: typeof r.sellOwned === 'number' ? r.sellOwned : 0,
+        profit: typeof r.netVsSell === 'number' ? r.netVsSell : -Infinity,
+        missing: typeof r.missing?.length === 'number' ? r.missing.length : (badge.total - badge.have),
+      };
+    }
+    function applySortAndFilter() {
+      if (!currentBadges.length) return;
+      let list = [...currentBadges];
+      if (currentFilter === 'craft') {
+        list = list.filter((b) => currentResults.get(b)?.worthCraft);
+      } else if (currentFilter === 'sell') {
+        list = list.filter((b) => {
+          const r = currentResults.get(b);
+          const ready = b.ready || r?.missing?.length === 0;
+          return !ready && r && !r.worthCraft && typeof r.buyTotal === 'number';
+        });
+      }
+      const m = (b) => metricFor(b, currentResults.get(b));
+      list.sort((a, b) => {
+        const A = m(a), B = m(b);
+        if (currentSort === 'sell') return B.sell - A.sell || a.name.localeCompare(b.name, 'zh-CN');
+        if (currentSort === 'profit') return B.profit - A.profit || a.name.localeCompare(b.name, 'zh-CN');
+        if (A.ready !== B.ready) return Number(B.ready) - Number(A.ready);
+        if (currentSort === 'xp') return A.xp - B.xp;
+        if (currentSort === 'missing') return A.missing - B.missing;
+        return A.cost - B.cost;
+      });
+      body.replaceChildren(...list.map((badge) => rowFor(badge, currentResults.get(badge))));
+    }
+    sortSelect.addEventListener('change', () => { currentSort = sortSelect.value; applySortAndFilter(); });
+    function setFilter(mode, btn) {
+      currentFilter = mode;
+      for (const b of [filterAll, filterCraft, filterSell]) b.classList.toggle('active', b === btn);
+      applySortAndFilter();
+    }
+    filterAll.addEventListener('click', () => setFilter('all', filterAll));
+    filterCraft.addEventListener('click', () => setFilter('craft', filterCraft));
+    filterSell.addEventListener('click', () => setFilter('sell', filterSell));
+    fast.addEventListener('change', () => { allPages.disabled = fast.checked; });
+
     let controller;
     start.addEventListener('click', async () => {
       if (controller) {
@@ -727,6 +895,7 @@
       start.textContent = '停止 (Stop)';
       allPages.disabled = true;
       fresh.disabled = true;
+      fast.disabled = true;
       body.replaceChildren();
       summary.textContent = '正在扫描 (Scanning)…';
       const cache = cachedQuotes();
@@ -745,10 +914,12 @@
       }
 
       try {
-        // 汇率必须先 await 回来再扫，否则第一遍用的是备用汇率，价格全偏。
-        await loadFx();
-        status.textContent = '汇率 USD→CNY ' + fxRates.USD.toFixed(2) + (fxLive ? '（实时）' : '（备用）') + '，正在扫描…';
-        const scan = await scanBadges(allPages.checked, controller, status);
+        // 汇率并行预取：不阻塞徽章列表扫描，第一次需要换算时再等它回来。
+        fxReadyPromise = loadFx();
+        progressFill.style.width = '0%';
+        statBadges.textContent = '—'; statReady.textContent = '—';
+        statMissing.textContent = '—'; statCraft.textContent = '—';
+        const scan = await scanBadges(allPages.checked && !fast.checked, controller, status);
         const pending = scan.badges.filter((badge) => !badge.ready);
         const results = new Map();
         const rows = new Map();
@@ -768,22 +939,15 @@
             results.set(badge, result);
             rows.get(badge).replaceWith(rowFor(badge, result));
             status.textContent = '已检查 ' + (++finished) + '/' + pending.length + ' 套待补卡徽章';
+            progressFill.style.width = Math.round(finished / Math.max(1, pending.length) * 100) + '%';
           }
         }
-        await Promise.all([worker(), worker()]);
+        await Promise.all([worker(), worker(), worker(), worker()]);
 
-        const sorted = [...scan.badges].sort((a, b) => {
-          const ra = results.get(a);
-          const rb = results.get(b);
-          const aReady = a.ready || ra?.missing?.length === 0;
-          const bReady = b.ready || rb?.missing?.length === 0;
-          if (aReady !== bReady) return Number(bReady) - Number(aReady);
-          const aCost = typeof ra?.buyTotal === 'number' ? ra.buyTotal : Infinity;
-          const bCost = typeof rb?.buyTotal === 'number' ? rb.buyTotal : Infinity;
-          if (aCost !== bCost) return aCost - bCost;
-          return a.name.localeCompare(b.name, 'zh-CN');
-        });
-        body.replaceChildren(...sorted.map((badge) => rowFor(badge, results.get(badge))));
+        currentBadges = scan.badges;
+        currentResults = results;
+        progressFill.style.width = '100%';
+        applySortAndFilter();
         saveCache(cache);
 
         const nowReady = scan.badges.filter((badge) => badge.ready || results.get(badge)?.missing?.length === 0).length;
@@ -793,6 +957,10 @@
         const totalBest = [...results.values()].reduce((s, r) =>
           s + (typeof r.bestProfit === 'number' ? r.bestProfit : 0), 0);
         const pricedCount = [...results.values()].filter((r) => typeof r.buyTotal === 'number').length;
+        statBadges.textContent = String(scan.badges.length);
+        statReady.textContent = String(nowReady);
+        statMissing.textContent = String(missingCount);
+        statCraft.textContent = String(craftCount);
         summary.textContent = '已识别 ' + scan.badges.length + ' 套 (Badges) · 已齐 ' + nowReady +
           ' 套 (Ready) · 缺 ' + missingCount + ' 张 (Missing) · 值得合 ' + craftCount +
           ' 个 (Craft) · 按建议操作总收益 ' + cnyText(totalBest) + ' (Total best profit)' +
@@ -809,6 +977,7 @@
         controller = null;
         allPages.disabled = false;
         fresh.disabled = false;
+        fast.disabled = false;
         start.textContent = '重新扫描 (Rescan)';
       }
     });
