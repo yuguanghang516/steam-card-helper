@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Steam 补卡助手 - Steam Card Helper
 // @namespace    https://github.com/yuguanghang516/steam-card-helper
-// @version      2.4.3
+// @version      2.4.4
 // @description  Steam 徽章补卡助手：扫描徽章页、算补卡成本与合成盈亏。Steam badge helper: scan badges, calculate card costs and crafting profit.
 // @description:zh  Steam 徽章补卡助手：扫描徽章页、算补卡成本与合成盈亏
 // @description:en  Steam badge helper: scan badges, calculate card costs and crafting profit
@@ -462,25 +462,41 @@
     return create('a', { href: url, class: className, target: '_blank', rel: 'noopener noreferrer' }, label);
   }
 
-  // 缺卡明细行：精确价显示「卡名 ¥0.22 ($0.03)」，人民币在前，原币种在括号里；
-  // 原币种本身就是人民币时不再重复写一遍「(CNY 0.41)」；估算价显示「卡名 ¥0.22*」，
-  // 不链到具体商品，避免误导；无价显示未查到报价。
-  function cardDetailLine(card) {
+  // 缺卡明细芯片：每一张缺卡都是一个直达市场购买页的链接，点击打开就能买。
+  // 市场地址格式 https://steamcommunity.com/market/listings/753/{hash}，
+  // hash 就是市场数据里的 strHash（如 298630-Bald Eagle，闪亮卡是 298630-(Foil) Bald Eagle）。
+  // 有精确 hash 就直接用它；估算价（*）或无价时没有精确 hash，就用 appid + 英文卡名
+  // （闪亮加 "(Foil) " 前缀）现拼，保证每张卡都能点开。链接 href 里永远是完整卡名，
+  // 芯片上显示截断了也不影响；title 里放完整卡名。
+  // 显示保持不变：精确价「卡名 ¥0.22 ($0.03)」（人民币在前，原币种在括号里；
+  // 原币种本身就是人民币时不重复写「(CNY 0.41)」），估算价「卡名 ¥0.22*」，
+  // 无有效报价 / 未查到报价也照样给链接，点开可以自己去市场看。
+  function marketListingUrl(appid, name, foil, hash) {
+    if (hash) return origin + '/market/listings/753/' + encodeURIComponent(hash);
+    // 卡名本身可能已经带了 (Foil) 前缀或后缀，先去掉再按 foil 标记统一拼，避免重复。
+    const base = clean(name).replace(/^\(Foil\)\s*/i, '').replace(/\s*\(Foil\)$/i, '');
+    return origin + '/market/listings/753/' +
+      encodeURIComponent(appid + '-' + (foil ? '(Foil) ' : '') + base);
+  }
+
+  function cardDetailLine(card, badge) {
+    const url = marketListingUrl(badge.appid, card.name, badge.foil, card.listing?.hash);
+    let label;
     if (card.listing && card.listing.quote && typeof card.cny === 'number' && !card.estimated) {
-      const url = origin + '/market/listings/753/' + encodeURIComponent(card.listing.hash);
-      const label = card.listing.quote.code === 'CNY'
+      label = card.listing.quote.code === 'CNY'
         ? card.name + ' ' + cnyText(card.cny)
         : card.name + ' ' + cnyText(card.cny) + ' (' + money(card.listing.quote) + ')';
-      return link(url, label);
+    } else if (typeof card.cny === 'number') {
+      label = card.name + ' ' + cnyText(card.cny) + '*';
+    } else if (card.listing) {
+      label = card.name + ' · 无有效报价 (No valid price)';
+    } else {
+      label = card.name + ' · 未查到报价 (No quote)';
     }
-    if (typeof card.cny === 'number') {
-      return create('span', {}, card.name + ' ' + cnyText(card.cny) + '*');
-    }
-    if (card.listing) {
-      const url = origin + '/market/listings/753/' + encodeURIComponent(card.listing.hash);
-      return link(url, card.name + ' · 无有效报价 (No valid price)');
-    }
-    return create('span', {}, card.name + ' · 未查到报价 (No quote)');
+    // 芯片本身就是链接：整个芯片都能点开购买，title 放完整卡名。
+    const el = link(url, label, 'chip');
+    el.setAttribute('title', card.name + ' — 点击打开市场购买 (Click to buy on Market)');
+    return el;
   }
 
   function rowFor(badge, result) {
@@ -559,18 +575,19 @@
         buyText = '待核价';
         dropText = cnyText(DROP_NET);
       }
-      // 明细芯片横向排列、单行不换行；超过 6 张只显示前 6 个，剩下的收进
+      // 明细芯片横向排列、单行不换行；每个芯片本身就是直达市场购买页的链接
+      // （估算价 * 和未查到报价的也一样能点开）；超过 6 张只显示前 6 个，剩下的收进
       // “+还有 N 张”里点开展示，行高封顶 96px + 内部深色滚动条。
       const details = create('div', { class: 'details' });
       for (const card of cards.slice(0, 6)) {
-        details.append(create('span', { class: 'chip' }, cardDetailLine(card)));
+        details.append(cardDetailLine(card, badge));
       }
       if (cards.length > 6) {
         const more = create('button', { type: 'button', class: 'chip more' },
           '+还有 ' + (cards.length - 6) + ' 张 (Show more)');
         more.addEventListener('click', () => {
           for (const card of cards.slice(6)) {
-            details.append(create('span', { class: 'chip' }, cardDetailLine(card)));
+            details.append(cardDetailLine(card, badge));
           }
           more.remove();
         });
@@ -876,7 +893,8 @@
       .details::-webkit-scrollbar-thumb { background: #3a5a7a; border-radius: 4px; border: 2px solid #1b2838; }
       .details::-webkit-scrollbar-thumb:hover { background: #66c0f4; }
       .chip { display: inline-flex; align-items: center; background: #2a475e; border: 1px solid #3d5a73; border-radius: 7px; padding: 2px 6px; margin: 0; font-size: 11px; line-height: 1.5; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
-      .chip a { color: #9fdfc3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      a.chip { display: inline-block; color: #9fdfc3; cursor: pointer; }
+      a.chip:hover { text-decoration: underline; }
       .chip.more { cursor: pointer; background: #3d5a73; color: #d6e2ec; font-weight: 700; }
       .chip.more:hover { background: #66c0f4; color: #0f1922; }
       .market { display: block; margin-top: 4px; font-size: 11px; color: #8f98a3; }
@@ -954,8 +972,8 @@
       status, progressWrap, summary,
       create('div', { class: 'scroll', tabindex: '0', 'aria-label': '缺卡和市场报价' }, table),
       create('footer', {},
-        create('div', {}, '报价为 Steam 当前在售最低参考价，已换算人民币，缓存最多 60 分钟。掉落物按到手价 ¥0.51 算（已扣 15% 手续费）。* = 同游戏均价估算。'),
-        create('div', {}, 'Prices are the lowest listings on Steam, converted to CNY, cached up to 60 min. Drop value is net ¥0.51 after 15% fee. * = average estimate.'),
+        create('div', {}, '报价为 Steam 当前在售最低参考价，已换算人民币，缓存最多 60 分钟。掉落物按到手价 ¥0.51 算（已扣 15% 手续费）。* = 同游戏均价估算。点击缺卡芯片可直接打开市场购买。'),
+        create('div', {}, 'Prices are the lowest listings on Steam, converted to CNY, cached up to 60 min. Drop value is net ¥0.51 after 15% fee. * = average estimate. Click a missing-card chip to open its Market listing and buy it.'),
       ),
     );
     shadow.append(style, show, panel);
