@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         Steam 补卡助手 - Steam Card Helper
 // @namespace    https://github.com/yuguanghang516/steam-card-helper
-// @version      2.4.7
-// @description  Steam 徽章补卡助手：扫描徽章页、算补卡成本与合成盈亏。Steam badge helper: scan badges, calculate card costs and crafting profit.
-// @description:zh  Steam 徽章补卡助手：扫描徽章页、算补卡成本与合成盈亏
-// @description:en  Steam badge helper: scan badges, calculate card costs and crafting profit
+// @version      2.5.0
+// @description  Steam 徽章补卡助手：扫描徽章页、核对卡价与合成成本。Steam badge helper: scan badges and compare card prices and crafting costs.
+// @description:zh  Steam 徽章补卡助手：扫描徽章页、核对卡价与合成成本
+// @description:en  Steam badge helper: scan badges and compare card prices and crafting costs
 // @author       yuguanghang516
 // @match        https://steamcommunity.com/id/*/badges*
 // @match        https://steamcommunity.com/profiles/*/badges*
@@ -27,18 +27,13 @@
   const ownerPath = location.pathname.replace(/\/badges\/?$/, '');
   const maxPages = 30;
   const priceTtl = 60 * 60 * 1000; // 市场价缓存 60 分钟
-  const cacheKey = 'steam-card-helper:market:v2';
-  const panelKey = 'steam-card-helper:panel:v2';
-  const fxCacheKey = 'steam-card-helper:fx:v2';
-  const detailCacheKey = 'steam-card-helper:detail:v2';
-  const detailTtl = 10 * 60 * 1000; // 详情页缓存 10 分钟
 
-  // 合成经济（来自修复版 v2.2，勿删）：
-  // 合成一套徽章掉 1 表情 + 1 背景，市场价合计约 ¥0.60（毛价），
-  // 扣掉 Steam 市场 15% 手续费，到手约 ¥0.51。
-  const DROP_VALUE = 0.60;
-  const FEE = 0.15;
-  const DROP_NET = DROP_VALUE * (1 - FEE); // ¥0.51
+  const cacheKey = 'steam-card-helper:market:v3';
+  const panelKey = 'steam-card-helper:panel:v2';
+  const fxCacheKey = 'steam-card-helper:fx:v3';
+  const scenarioKey = 'steam-card-helper:drop-net:v1';
+  const marketInterval = 450;
+  const maxTargetedQueries = 3;
 
   const currencies = {
     1: { code: 'USD', symbol: /^\s*(?:US\s*)?\$\s*([\d,.]+)\s*$/ },
@@ -49,77 +44,62 @@
   };
 
   const clean = (value) => typeof value === 'string' ? value.replace(/\s+/gu, ' ').trim() : '';
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
   const money = (quote) => new Intl.NumberFormat('zh-CN', {
     style: 'currency', currency: quote.code, currencyDisplay: 'code',
   }).format(quote.units / (quote.code === 'JPY' ? 1 : 100));
+  const cnyText = (value) => new Intl.NumberFormat('zh-CN', {
+    style: 'currency', currency: 'CNY',
+  }).format(value);
 
-  // ══════════════ 汇率：人民币换算（扫描开始时 await，失败用备用汇率） ══════════════
-  // 备用汇率：USD 7.2、EUR 8.4、GBP 9.8、JPY 0.048（均为 1 单位外币 = X 元人民币）
-  let fxRates = { USD: 7.2, EUR: 8.4, GBP: 9.8, JPY: 0.048, CNY: 1 };
-  let fxLive = false;
-  async function loadFx() {
+  async function loadFx(signal) {
+    const base = { CNY: 1 };
     try {
       const cached = JSON.parse(localStorage.getItem(fxCacheKey) || 'null');
-      if (cached && Date.now() - cached.t < 24 * 3600e3 && cached.rates) {
-        fxRates = cached.rates;
-        fxLive = true;
-        return;
+      if (cached && Date.now() - cached.time < 24 * 60 * 60 * 1000) {
+        return { ...cached.rates, ...base };
       }
     } catch {}
     try {
-      const r = await fetch('https://open.er-api.com/v6/latest/USD', { signal: AbortSignal.timeout(8000) });
-      const j = await r.json();
-      const rates = j && j.rates;
-      if (rates && typeof rates.CNY === 'number' && rates.CNY > 1 && rates.CNY < 20) {
-        const cnyPerUsd = rates.CNY;
-        fxRates = {
-          USD: cnyPerUsd,
-          EUR: rates.EUR ? cnyPerUsd / rates.EUR : 8.4,
-          GBP: rates.GBP ? cnyPerUsd / rates.GBP : 9.8,
-          JPY: rates.JPY ? cnyPerUsd / rates.JPY : 0.048,
-          CNY: 1,
-        };
-        fxLive = true;
-        try { localStorage.setItem(fxCacheKey, JSON.stringify({ t: Date.now(), rates: fxRates })); } catch {}
+      const response = await fetch('https://open.er-api.com/v6/latest/USD', {
+        credentials: 'omit', referrerPolicy: 'no-referrer',
+        signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
+      });
+      if (!response.ok) return base;
+      const { rates } = await response.json();
+      if (!Number.isFinite(rates?.CNY) || rates.CNY <= 0) return base;
+      const converted = { ...base, USD: rates.CNY };
+      for (const code of ['EUR', 'GBP', 'JPY']) {
+        if (Number.isFinite(rates[code]) && rates[code] > 0) converted[code] = rates.CNY / rates[code];
       }
-    } catch {}
-  }
-  // 把一笔市场报价（原币种、分为单位，日元除外）换算成人民币。
-  function quoteToCNY(quote) {
-    if (!quote) return null;
-    const rate = fxRates[quote.code];
-    if (typeof rate !== 'number') return null;
-    const major = quote.code === 'JPY' ? quote.units : quote.units / 100;
-    return major * rate;
-  }
-  const cnyText = (v) => '¥' + v.toFixed(2);
-
-  // 汇率预取：扫描开始时并行加载，不阻塞徽章列表；第一次需要换算时再 await。
-  let fxReadyPromise = null;
-  function ensureFx() {
-    if (!fxReadyPromise) fxReadyPromise = loadFx();
-    return fxReadyPromise;
+      try { localStorage.setItem(fxCacheKey, JSON.stringify({ time: Date.now(), rates: converted })); } catch {}
+      return converted;
+    } catch {
+      return base;
+    }
   }
 
-  // 详情页缓存：10 分钟内重扫不再抓详情页。
-  function getDetailCache(appid, foil) {
-    try {
-      const all = JSON.parse(localStorage.getItem(detailCacheKey) || '{}');
-      const v = all[appid + ':' + Number(foil)];
-      return v && Date.now() - v.t < detailTtl && Array.isArray(v.cards) ? v.cards : null;
-    } catch { return null; }
+  function quoteToCNY(quote, rates) {
+    const rate = rates[quote?.code];
+    if (!Number.isFinite(rate) || rate <= 0 || !Number.isSafeInteger(quote.units) || quote.units < 0) return null;
+    return quote.units * rate / (quote.code === 'JPY' ? 1 : 100);
   }
-  function setDetailCache(appid, foil, cards) {
-    try {
-      const all = JSON.parse(localStorage.getItem(detailCacheKey) || '{}');
-      all[appid + ':' + Number(foil)] = { t: Date.now(), cards };
-      const keys = Object.keys(all);
-      if (keys.length > 200) {
-        keys.sort((a, b) => all[a].t - all[b].t).slice(0, keys.length - 200).forEach((k) => delete all[k]);
+
+  function delayUntil(time, signal) {
+    signal.throwIfAborted();
+    const wait = time - Date.now();
+    if (wait <= 0) return;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        signal.removeEventListener('abort', stop);
+        resolve();
+      }, wait);
+      function stop() {
+        clearTimeout(timer);
+        reject(signal.reason);
       }
-      localStorage.setItem(detailCacheKey, JSON.stringify(all));
-    } catch {}
+      signal.addEventListener('abort', stop, { once: true });
+    });
   }
 
   function cachedQuotes() {
@@ -182,53 +162,59 @@
     return { doc: detachedPage(await response.text()), url: finalUrl };
   }
 
+
+  function badgeLevel(scope) {
+    const description = scope.querySelector('.badge_info_description');
+    if (!description) return 0;
+    const text = clean([...description.children]
+      .filter((element) => !element.matches('.badge_info_title, .badge_info_unlocked'))
+      .map((element) => element.textContent).join(' '));
+    const match = text.match(/\bLevel\s+(\d+)\s*,\s*[\d,]+\s*XP\b/i) ||
+      text.match(/(?:等级\s*(\d+)|(\d+)\s*级)\s*[，,]\s*[\d,]+\s*(?:点\s*)?经验/u);
+    return match ? Number(match[1] ?? match[2]) : null;
+  }
+
+  function badgeState(scope, level, foil) {
+    if (scope.querySelector('.badge_craft_button')) return 'ready';
+    if (foil && level >= 1) return 'maxed';
+    if (!foil && level === 5) return 'maxed';
+    if (level === null || (!foil && level > 5)) return 'verify';
+    return 'open';
+  }
+
   function collectBadges(doc, base, records) {
     let unrecognized = 0;
     for (const row of doc.querySelectorAll('.badge_row')) {
       const link = row.querySelector('a[href*="/gamecards/"]');
-      if (!link) { unrecognized++; continue; }
-      const url = communityUrl(link.getAttribute('href'), base);
-      const match = url?.pathname.match(/^\/(?:id\/[^/]+|profiles\/\d+|my)\/gamecards\/(\d+)\/?$/);
-      if (!match) { unrecognized++; continue; }
+      const url = link ? communityUrl(link.getAttribute('href'), base) : null;
+      const match = url?.pathname.match(/^(\/(?:id\/[^/]+|profiles\/\d+|my))\/gamecards\/(\d+)\/?$/);
+      if (!match || match[1] !== ownerPath) { unrecognized++; continue; }
 
-      // 闪亮徽章：border=1，与普通版是两行，必须按 appid + 是否闪亮去重，
-      // 否则闪亮版会被当成重复跳过。
+      const appid = match[2];
       const foil = url.searchParams.get('border') === '1';
-      const key = match[1] + ':' + Number(foil);
+      const key = appid + ':' + Number(foil);
       if (records.has(key)) continue;
       const progress = clean(row.querySelector('.badge_progress_info, .badge_progress_info_bold')?.textContent);
       const text = clean(row.textContent);
       const counts = progress.match(/(\d+)\s*(?:\/|of)\s*(\d+)/i) ||
-        text.match(/(?:已收集|已收集到|收集了)\s*(\d+)\s*(?:\/|张[，, ]*共)\s*(\d+)/u) ||
+        text.match(/(?:已收集到?|收集了)\s*(\d+)\s*(?:\/|张[，, ]*共)\s*(\d+)/u) ||
         text.match(/(\d+)\s*(?:\/|of)\s*(\d+)\s+cards collected/i);
-      const ready = Boolean(row.querySelector('.badge_craft_button'));
-      // 徽章等级：已合成过的徽章行内有 "Level N, 100 XP"（中文界面 "等级 N, 100 经验"），
-      // N 就是合成次数（1–5，满级 5）；没合成过的只有收集进度，没有这行，等级为 0。
-      // 必须带 XP/经验锚点：徽章名本身可能含 "Level 1"（如 "Summer Sale 2017 Lvl 1"），
-      // 不带锚点会误判。普通/闪亮各行单独解析，互不干扰；解析不到就按 0 处理，绝不编等级。
-      const levelMatch = text.match(/\bLevel\s+(\d+)\s*,\s*\d+\s*XP/i) ||
-        text.match(/等级\s*(\d+)\s*[，,]\s*\d+\s*经验/);
-      let level = levelMatch ? Number(levelMatch[1]) : 0;
-      if (!Number.isInteger(level) || level < 0 || level > 5) level = 0;
-      const totals = counts ? counts.slice(1).map(Number) : [];
-      // 合成过的徽章绝不能因为列表页进度读不出来就跳过：刚合成完的徽章，
-      // 下一级的进度在列表页可能是另一种写法、也可能根本没有进度元素，
-      // 读不到就先记 have/total 为空，交给 inspect() 用详情页
-      // /my/gamecards/{appid}/ 的 .badge_card_set_card 如实数出已拥有/总数
-      // （用户合成后会重新买齐这套卡，所以这类徽章必须显示出来）。
-      // 只有确实没有卡组链接的条目才计入未识别。
-
+      const have = counts ? Number(counts[1]) : null;
+      const total = counts ? Number(counts[2]) : null;
+      const validCounts = Number.isSafeInteger(have) && Number.isSafeInteger(total) && total > 0 && have <= total;
+      const idLevel = row.id.match(/^badge_gamebadge_(\d+)_(\d+)_([01])$/);
+      const level = idLevel?.[1] === appid && idLevel[3] === String(Number(foil))
+        ? Number(idLevel[2]) : badgeLevel(row);
       const title = row.querySelector('.badge_title')?.cloneNode(true);
       title?.querySelectorAll('.badge_view_details').forEach((node) => node.remove());
       url.hash = '';
       url.searchParams.set('l', 'english');
+      let state = badgeState(row, level, foil);
+      if (state === 'open' && validCounts && have === total) state = 'ready';
       records.set(key, {
-        appid: match[1], foil, url, level,
-        name: clean(title?.textContent) || 'App ' + match[1],
-        have: totals[0], total: totals[1],
-        // totals 为空时 totals[0] === totals[1] 是 undefined === undefined，
-        // 必须先确认真的读到了两个数，否则会把所有进度读不出的徽章误判为已齐。
-        ready: ready || (totals.length === 2 && totals[0] === totals[1]),
+        appid, foil, url, level, state,
+        name: clean(title?.textContent) || 'App ' + appid,
+        have: validCounts ? have : null, total: validCounts ? total : null,
       });
     }
     return unrecognized;
@@ -260,7 +246,8 @@
       while (page) {
         controller.signal.throwIfAborted();
         status.textContent = '正在整理徽章列表，已读取 ' + (++pages) + ' 页';
-        if (!page.doc.querySelector('.badge_row') && page.doc !== document) {
+        if (page.url.pathname.replace(/\/$/, '') !== ownerPath + '/badges' ||
+            (!page.doc.querySelector('.badge_row') && page.doc !== document)) {
           throw new Error('返回的页面没有徽章列表');
         }
         ignored += collectBadges(page.doc, page.url, records);
@@ -278,40 +265,41 @@
     return { badges: [...records.values()], pages, ignored, pageError };
   }
 
+
   function parseCards(doc) {
     const cards = [];
+    const names = new Set();
     for (const item of doc.querySelectorAll('.badge_card_set_card')) {
       const title = item.querySelector('.badge_card_set_title, .badge_card_set_text')?.cloneNode(true);
-      const qty = clean(title?.querySelector('.badge_card_set_text_qty')?.textContent)
-        .match(/^\((\d+)\)$/);
+      const qty = clean(title?.querySelector('.badge_card_set_text_qty')?.textContent).match(/^\((\d+)\)$/);
       title?.querySelectorAll('.badge_card_set_text_qty').forEach((node) => node.remove());
       const name = clean(title?.textContent);
-      if (!name) throw new Error('某张卡片的名称无法读取');
+      if (!name || names.has(name)) throw new Error('Steam 卡牌列表含空白或重复名称');
+      names.add(name);
       const unowned = item.classList.contains('unowned');
       const owned = item.classList.contains('owned');
-      if (!qty && !unowned && !owned) throw new Error('无法读取卡片数量');
-      cards.push({ name, owned: qty ? Number(qty[1]) > 0 : owned && !unowned });
+      const quantity = qty ? Number(qty[1]) : unowned ? 0 : owned ? 1 : null;
+      if (!Number.isSafeInteger(quantity)) throw new Error('无法读取卡片数量');
+      cards.push({ name, owned: quantity > 0 });
     }
-    if (!cards.length) throw new Error('Steam 未返回卡牌列表，可能没有访问权限');
+    if (!cards.length) throw new Error('Steam 未返回卡牌列表，请检查访问权限');
     return cards;
   }
 
-  // 市场搜索：按 appid 筛，不用游戏名模糊搜。
-  // GPT 版只取第一页；这里加 start/count 翻页参数，由 fetchMarketListings 循环调用。
-  function marketUrl(appid, start = 0, count = 10) {
+  function marketUrl(appid, term = '') {
     const url = new URL('/market/search', origin);
     url.search = new URLSearchParams({
       appid: '753', category_Game: 'app_' + appid,
       category_item_class: 'item_class_2', l: 'english',
-      start: String(start), count: String(count),
     });
+    if (term) url.searchParams.set('q', term);
     return url;
   }
 
   function parseQuote(listing) {
     const format = currencies[listing.eCurrency];
     const raw = typeof listing.strMinSellSubtotal === 'string' ? listing.strMinSellSubtotal.trim() : '';
-    if (!format || listing.cSellOrders <= 0 || (format.code === 'EUR' && !raw.includes('€'))) return null;
+    if (!format || !(listing.cSellOrders > 0) || (format.code === 'EUR' && !raw.includes('€'))) return null;
     const digits = raw.match(format.symbol)?.[1];
     if (!digits) return null;
 
@@ -324,385 +312,244 @@
     return Number.isSafeInteger(units) && units > 0 ? { code: format.code, units } : null;
   }
 
-  function getListings(doc, appid) {
+
+  function getListings(doc, appid, term = '') {
     const raw = doc.querySelector('script#valve-ssr-data[type="application/json"]')?.textContent;
     if (!raw) throw new Error('Steam 市场没有返回报价数据');
-    const snapshot = JSON.parse(raw);
-    const stored = snapshot.renderContext?.queryData;
+    const stored = JSON.parse(raw).renderContext?.queryData;
     const data = typeof stored === 'string' ? JSON.parse(stored) : stored;
-    const query = data?.queries?.find((entry) =>
-      entry.queryKey?.[0] === 'market_search' &&
-      entry.queryKey?.[1]?.filters?.Game?.includes('app_' + appid) &&
-      entry.queryKey?.[1]?.filters?.item_class?.includes('item_class_2')
-    );
+    const query = data?.queries?.find((entry) => {
+      const [key, params] = entry.queryKey || [];
+      return key === 'market_search' && params?.appid === 753 &&
+        clean(params.strQuery) === term &&
+        params.filters?.Game?.includes('app_' + appid) &&
+        params.filters?.item_class?.includes('item_class_2');
+    });
     const pages = query?.state?.data?.pages;
-    if (!Array.isArray(pages)) throw new Error('未找到此游戏的市场报价列表');
+    if (!Array.isArray(pages) || !pages.length) throw new Error('未找到此游戏的市场报价列表');
 
-    const items = [];
+    const items = new Map();
     for (const listing of pages.flatMap((page) => page.results || [])) {
       if (typeof listing?.strHash !== 'string' || !listing.strHash.startsWith(appid + '-')) continue;
       const type = clean(listing.asset_description?.type);
       if (!/\bTrading Card$/i.test(type)) continue;
       const foil = /\bFoil Trading Card$/i.test(type);
-      const name = clean(listing.strHash.slice(appid.length + 1)
-        .replace(/\s+\((?:Foil(?: Trading Card)?|Trading Card)\)$/i, ''));
-      if (name) items.push({ name, foil, quote: parseQuote(listing), hash: listing.strHash });
+      const marketName = listing.strHash.slice(appid.length + 1);
+      const name = clean(foil
+        ? marketName.replace(/^\(Foil\)\s*|\s+\(Foil(?: Trading Card)?\)$/gi, '')
+        : marketName.replace(/\s+\(Trading Card\)$/i, ''));
+      if (!name) continue;
+      const quote = parseQuote(listing);
+      const fees = [listing.unSteamFee, listing.unPublisherFee];
+      const fee = fees.reduce((sum, value) => sum + value, 0);
+      const sell = quote && fees.every((value) => Number.isSafeInteger(value) && value >= 0) &&
+        fee < quote.units ? { code: quote.code, units: quote.units - fee } : null;
+      items.set(listing.strHash, { name, foil, quote, sell, hash: listing.strHash });
     }
-    return items;
-  }
-
-  // ══════════════ 市场翻页取价（合并版新增，GPT 版缺失） ══════════════
-  // 按 start=0,10,20,… 翻页，直到某页不足 10 条、或已找齐这套卡、
-  // 或某页没有新增条目为止。页与页之间延迟 250ms + 随机 250ms，
-  // 429 按 5s × 尝试次数退避重试，最多 3 次；只有第一页失败才抛错，
-  // 后续页失败则保留已拿到的数据，不丢掉整套徽章。
-  async function fetchMarketListings(appid, expectedCount, foil, controller) {
-    const all = new Map(); // hash -> item
-    const pageSize = 10;
-    const maxStart = 120;
-    for (let start = 0; start < maxStart; start += pageSize) {
-      controller.signal.throwIfAborted();
-      if (start > 0) await sleep(250 + Math.random() * 250);
-      let doc = null;
-      let ok = false;
-      let lastErr = null;
-      for (let attempt = 0; attempt < 3 && !ok; attempt++) {
-        try {
-          const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(18000)]);
-          const res = await fetch(marketUrl(appid, start, pageSize), { signal, mode: 'same-origin', credentials: 'same-origin' });
-          if (res.status === 429) { await sleep(5000 * (attempt + 1)); continue; }
-          if (!res.ok) { await sleep(1500); continue; }
-          const finalUrl = communityUrl(res.url, origin);
-          if ([401, 403].includes(res.status) || finalUrl?.pathname.startsWith('/login')) {
-            throw new Error('Steam 拒绝访问或登录已过期。请检查登录和徽章隐私设置');
-          }
-          doc = detachedPage(await res.text());
-          ok = true;
-        } catch (e) {
-          lastErr = e;
-          if (controller.signal.aborted) throw e;
-          if (e && /登录已过期/.test(e.message || '')) throw e;
-          await sleep(1200);
-        }
-      }
-      if (!ok) {
-        if (start === 0) throw lastErr || new Error('Steam 市场读取失败');
-        break;
-      }
-      let items;
-      try {
-        items = getListings(doc, appid);
-      } catch (e) {
-        if (start === 0) throw e;
-        break;
-      }
-      let added = 0;
-      for (const it of items) {
-        if (!all.has(it.hash)) { all.set(it.hash, it); added++; }
-      }
-      if (items.length < pageSize) break; // 这页没满，后面没更多了
-      if (added === 0) break; // 没有新增条目，避免原地打转
-      if (expectedCount) {
-        const relevantNames = new Set();
-        for (const it of all.values()) if (it.foil === foil) relevantNames.add(it.name);
-        if (relevantNames.size >= expectedCount) break; // 已找齐这套卡
-      }
-    }
-    return [...all.values()];
+    return [...items.values()];
   }
 
   function cardQuote(items, name, foil) {
-    const exact = items.filter((item) => item.foil === foil && item.name === name);
-    return exact.length === 1 ? exact[0] : null;
+    const matches = [...items.values()].filter((item) => item.foil === foil && item.name === name);
+    return matches.length === 1 ? matches[0] : null;
   }
 
-  // ══════════════ 定价：精确价优先，缺价用同游戏同闪亮均价估算（带 *） ══════════════
-  // 闪亮/普通必须匹配 foil 标记，绝不把闪亮卡按普通卡定价。
-  function priceCard(items, name, foil) {
-    const exact = cardQuote(items, name, foil);
-    if (exact && exact.quote) {
-      const c = quoteToCNY(exact.quote);
-      if (typeof c === 'number') return { cny: c, estimated: false, item: exact };
-    }
-    const pool = [];
-    for (const it of items) {
-      if (it.foil !== foil || !it.quote) continue;
-      const c = quoteToCNY(it.quote);
-      if (typeof c === 'number') pool.push(c);
-    }
-    if (pool.length) {
-      return { cny: pool.reduce((s, v) => s + v, 0) / pool.length, estimated: true, item: exact || null };
-    }
-    return { cny: null, estimated: true, item: exact || null };
-  }
-
-  // 已有散卡如果直接卖掉能得多少（扣 15% 手续费）。
-  // 优先用已有卡的精确价求均值；没有精确价时用缺卡均价或同游戏均价兜底。
-  function ownedSellValue(cards, items, foil, buyTotal, knownCount) {
-    const owned = cards.filter((c) => c.owned);
-    if (!owned.length) return 0;
-    const exactCNY = [];
-    for (const c of owned) {
-      const p = priceCard(items, c.name, foil);
-      if (!p.estimated && typeof p.cny === 'number') exactCNY.push(p.cny);
-    }
-    let avg = 0;
-    if (exactCNY.length) {
-      avg = exactCNY.reduce((s, v) => s + v, 0) / exactCNY.length;
-    } else if (typeof buyTotal === 'number' && knownCount > 0) {
-      avg = buyTotal / knownCount;
-    } else {
-      const pool = [];
-      for (const it of items) {
-        if (it.foil !== foil || !it.quote) continue;
-        const cc = quoteToCNY(it.quote);
-        if (typeof cc === 'number') pool.push(cc);
+  async function listingsForCards(badge, cards, quotesFor, signal) {
+    const initial = await quotesFor(badge.appid);
+    const items = new Map(initial.map((item) => [item.hash, item]));
+    const unresolved = [...cards].sort((a, b) => Number(a.owned) - Number(b.owned))
+      .filter((card) => !cardQuote(items, card.name, badge.foil));
+    let error = '';
+    for (const card of unresolved.slice(0, maxTargetedQueries)) {
+      try {
+        for (const item of await quotesFor(badge.appid, card.name)) items.set(item.hash, item);
+      } catch (cause) {
+        if (signal.aborted) break;
+        error = cause.name === 'TimeoutError' ? '部分市场查询超时' : '部分市场查询失败';
       }
-      avg = pool.length ? pool.reduce((s, v) => s + v, 0) / pool.length : 0;
     }
-    return owned.length * avg * (1 - FEE);
+    return { items, error };
   }
+
+  function sumComplete(values) {
+    return values.every(Number.isFinite) ? values.reduce((total, value) => total + value, 0) : null;
+  }
+
 
   function link(url, label, className = '') {
     return create('a', { href: url, class: className, target: '_blank', rel: 'noopener noreferrer' }, label);
   }
 
-  // 缺卡明细芯片：每一张缺卡都是一个直达市场购买页的链接，点击打开就能买。
-  // 市场地址格式 https://steamcommunity.com/market/listings/753/{hash}，
-  // hash 就是市场数据里的 strHash（如 298630-Bald Eagle，闪亮卡是 298630-(Foil) Bald Eagle）。
-  // 有精确 hash 就直接用它；估算价（*）或无价时没有精确 hash，就用 appid + 英文卡名
-  // （闪亮加 "(Foil) " 前缀）现拼，保证每张卡都能点开。链接 href 里永远是完整卡名，
-  // 芯片上显示截断了也不影响；title 里放完整卡名。
-  // 显示保持不变：精确价「卡名 ¥0.22 ($0.03)」（人民币在前，原币种在括号里；
-  // 原币种本身就是人民币时不重复写「(CNY 0.41)」），估算价「卡名 ¥0.22*」，
-  // 无有效报价 / 未查到报价也照样给链接，点开可以自己去市场看。
-  function marketListingUrl(appid, name, foil, hash) {
-    if (hash) return origin + '/market/listings/753/' + encodeURIComponent(hash);
-    // 卡名本身可能已经带了 (Foil) 前缀或后缀，先去掉再按 foil 标记统一拼，避免重复。
-    const base = clean(name).replace(/^\(Foil\)\s*/i, '').replace(/\s*\(Foil\)$/i, '');
-    return origin + '/market/listings/753/' +
-      encodeURIComponent(appid + '-' + (foil ? '(Foil) ' : '') + base);
-  }
-
   function cardDetailLine(card, badge) {
-    const url = marketListingUrl(badge.appid, card.name, badge.foil, card.listing?.hash);
-    let label;
-    if (card.listing && card.listing.quote && typeof card.cny === 'number' && !card.estimated) {
-      label = card.listing.quote.code === 'CNY'
-        ? card.name + ' ' + cnyText(card.cny)
-        : card.name + ' ' + cnyText(card.cny) + ' (' + money(card.listing.quote) + ')';
-    } else if (typeof card.cny === 'number') {
-      label = card.name + ' ' + cnyText(card.cny) + '*';
-    } else if (card.listing) {
-      label = card.name + ' · 无有效报价 (No valid price)';
-    } else {
-      label = card.name + ' · 未查到报价 (No quote)';
+    const listing = card.listing;
+    const url = listing
+      ? origin + '/market/listings/753/' + encodeURIComponent(listing.hash)
+      : marketUrl(badge.appid, card.name);
+    let price = '待核价';
+    if (listing?.quote) {
+      const original = money(listing.quote);
+      price = listing.quote.code === 'CNY' ? cnyText(card.cny)
+        : card.cny == null ? original : '约 ' + cnyText(card.cny) + ' (' + original + ')';
     }
-    // 芯片本身就是链接：整个芯片都能点开购买，title 放完整卡名。
-    const el = link(url, label, 'chip');
-    el.setAttribute('title', card.name + ' — 点击打开市场购买 (Click to buy on Market)');
-    return el;
+    const element = link(url, card.name + ' · ' + price, 'chip');
+    element.title = card.name + (listing ? ' · 查看市场挂单' : ' · 在市场搜索此卡');
+    return element;
   }
 
-  function rowFor(badge, result) {
+  function metrics(badge, result, drop) {
+    const state = result?.state ?? badge.state;
+    const maxed = state === 'maxed';
+    const total = result?.total ?? badge.total;
+    const have = state === 'ready' ? total : result?.have ?? badge.have;
+    const need = state === 'ready' ? 0 : total !== null && have !== null ? total - have : null;
+    const craftable = state === 'open' || state === 'ready';
+    const ready = craftable && (state === 'ready' || need === 0);
+    const cost = ready ? 0 : craftable ? result?.buyTotal ?? null : null;
+    const sell = result?.sellOwned ?? null;
+    const costWithCards = cost !== null && sell !== null ? cost + sell : null;
+    const difference = costWithCards !== null && drop !== null ? drop - costWithCards : null;
+    return {
+      state, maxed, have, total, need, ready, cost, sell, difference,
+      level: result?.level ?? badge.level,
+      xp: costWithCards === null ? null : costWithCards - (drop ?? 0),
+      craft: difference !== null && difference > 0.000001,
+      sellBetter: difference !== null && difference < -0.000001 && sell > 0,
+    };
+  }
+
+  function rowFor(badge, result, drop) {
+    const data = metrics(badge, result, drop);
     const title = link(badge.url, badge.name);
-    title.setAttribute('title', badge.name);
+    title.title = badge.name;
     const gameCell = create('div', { class: 'game-cell' }, title);
     if (badge.foil) gameCell.append(create('span', { class: 'foil-tag' }, '闪亮 FOIL'));
     const checklist = create('td', { class: 'cards' });
-    const have = result?.have ?? badge.have;
-    const total = result?.total ?? badge.total;
-    const need = Number.isInteger(total) && Number.isInteger(have) ? total - have : null;
-    const isReady = badge.ready || need === 0;
-    // 合成次数：0 = 从没合成过，1–4 = 合成过该次数，5 = 已满级（最多 5 次）。
-    // 合成过 5 次也照样按经济性推荐（用户要求）：花钱少、攒经验划算的照常推荐。
-    const level = badge.level ?? 0;
     let advice = '待检查 (Pending)';
-    let adviceCls = '';
-    let buyText = '—';
-    let dropText = '—';
-    let netText = '—';
-    let netCls = '';
-    let costForSort = Infinity;
+    let pill = 'pill-warn';
+    if (data.maxed) { advice = '已满级 (Maxed)'; pill = 'pill-max'; }
+    else if (data.state === 'verify') advice = '请核实等级 (Verify level)';
+    else if (data.ready) { advice = '已集齐 (Ready)'; pill = 'pill-ready'; }
+    else if (data.craft) { advice = '值得合 (Craft)'; pill = 'pill-craft'; }
+    else if (data.sellBetter) { advice = '卖散卡 (Sell)'; pill = 'pill-sell'; }
+    else if (data.cost !== null) advice = data.difference < 0 ? '补卡成本较高 (Higher cost)' : '已核价 (Priced)';
+    else if (result?.error && !result.pricedMissing) advice = '读取失败 (Failed)';
+    else if (result?.pricedMissing) advice = '待核价 (To price)';
 
-    if (result?.error && !result?.pricedMissing) {
-      // 详情页失败：不要生成假的“值得合 ¥0.00”，只显示错误。
-      advice = '读取失败 (Failed)';
-      adviceCls = 'warn';
-      checklist.append(create('div', { class: 'warn' }, result.error));
-    } else if (isReady) {
-      // 已集齐：合成过 5 次也一样推荐合成（掉落和经验照常算），只在合成次数列标注满级。
-      advice = '可合成 (Ready)';
-      adviceCls = 'pos';
-      buyText = '¥0.00';
-      dropText = cnyText(DROP_NET);
-      netText = '+' + cnyText(DROP_NET);
-      netCls = 'pos';
-      costForSort = -1;
-      checklist.append(create('div', {}, '已集齐，直接合成 (Complete, ready to craft)'));
-    } else if (result?.pricedMissing) {
-      const cards = result.pricedMissing;
-      if (typeof result.buyTotal === 'number') {
-        buyText = cnyText(result.buyTotal) + (result.buyComplete ? '' : ' *');
-        dropText = cnyText(DROP_NET);
-        costForSort = result.buyTotal;
-        if (typeof result.netVsSell === 'number') {
-          netText = (result.netVsSell >= 0 ? '+' : '') + cnyText(result.netVsSell);
-          netCls = result.netVsSell >= 0 ? 'pos' : 'neg';
-        }
-        // 建议只看经济性：合成过几次都一样，值得合就推荐合，不值得就卖散卡。
-        if (result.worthCraft) { advice = '值得合 (Craft)'; adviceCls = 'pos'; }
-        else { advice = '卖散卡 (Sell)'; adviceCls = 'neg'; }
-      } else {
-        advice = '待核价 (To price)';
-        adviceCls = 'warn';
-        buyText = '待核价';
-        dropText = cnyText(DROP_NET);
-      }
-      // 明细芯片横向排列、单行不换行；每个芯片本身就是直达市场购买页的链接
-      // （估算价 * 和未查到报价的也一样能点开）；超过 6 张只显示前 6 个，剩下的收进
-      // “+还有 N 张”里点开展示，行高封顶 96px + 内部深色滚动条。
+    const cards = result?.pricedMissing || [];
+    if (cards.length) {
       const details = create('div', { class: 'details' });
-      for (const card of cards.slice(0, 6)) {
-        details.append(cardDetailLine(card, badge));
-      }
+      for (const card of cards.slice(0, 6)) details.append(cardDetailLine(card, badge));
       if (cards.length > 6) {
         const more = create('button', { type: 'button', class: 'chip more' },
           '+还有 ' + (cards.length - 6) + ' 张 (Show more)');
         more.addEventListener('click', () => {
-          for (const card of cards.slice(6)) {
-            details.append(cardDetailLine(card, badge));
-          }
+          for (const card of cards.slice(6)) details.append(cardDetailLine(card, badge));
           more.remove();
         });
         details.append(more);
       }
-      checklist.append(details);
-      if (result.error) {
-        checklist.append(create('div', { class: 'warn' }, result.error));
-      }
+      checklist.append(details, link(marketUrl(badge.appid), '到市场核对 (Check market)', 'market'));
     }
-    // “到市场核对”每行只渲染一次，放在明细格底部（block 独占一行）。
-    if (need !== null && need > 0 && result) {
-      checklist.append(link(marketUrl(badge.appid), '到市场核对 (Check market)', 'market'));
+    if (result?.error) checklist.append(create('div', { class: 'warn' }, result.error));
+    if (result?.changed) checklist.append(create('div', { class: 'warn' }, '进度以详情页为准 (Progress per detail page)'));
+
+    const level = data.level;
+    const levelClass = data.maxed ? 'lvl-max' : level > 0 ? 'lvl-done' : 'lvl-none';
+    const levelCount = create('span', { class: 'lvl-top' }, level == null ? '—' : level + ' 次');
+    const levelLabel = create('span', { class: 'lvl ' + levelClass }, levelCount);
+    if (data.maxed) levelLabel.append(create('span', { class: 'lvl-sub' }, '满级'));
+    else if (level != null && data.state !== 'verify' && data.state !== 'failed') {
+      levelLabel.append(create('span', { class: 'lvl-sub' }, '下一级 Lv.' + (level + 1)));
+      const remaining = (badge.foil ? 1 : 5) - level;
+      if (remaining > 0) levelLabel.title = '还可合成 ' + remaining + ' 次';
     }
-    if (result?.changed) {
-      checklist.append(create('div', { class: 'warn' }, '进度以详情页为准 (Progress per detail page)'));
-    }
-    // pending 行绝不加 done（dimmed）类，只有已集齐的行才加。
-    const cls = (badge.foil ? 'foil' : '') + (isReady ? ' done' : '');
-    const tr = create('tr', { class: cls.trim() });
-    tr.dataset.cost = String(costForSort);
-    const pillCls = advice.startsWith('值得合') ? 'pill pill-craft'
-      : advice.startsWith('卖散卡') ? 'pill pill-sell'
-      : advice.startsWith('可合成') ? 'pill pill-ready'
-      : 'pill pill-warn';
-    // pill 分两段渲染：中文一段、英文括号一段，窄了就上下两行，绝不裁剪。
     const adviceMatch = advice.match(/^(.+?)\s*(\([^)]*\))$/);
-    const pillChildren = adviceMatch
-      ? [create('span', {}, adviceMatch[1]), create('span', { class: 'pill-en' }, adviceMatch[2])]
-      : [advice];
-    let xpText = '—';
-    if (isReady) xpText = '¥0.00 /100XP';
-    else if (result?.xpCost != null && typeof result.xpCost === 'number') xpText = cnyText(result.xpCost) + ' /100XP';
-    // 合成次数格：不再显示“等级 / Lv.”——徽章等级数值上就是合成次数，直接按次数展示。
-    // 0 次：上行“0 次”（灰），下行小字“没合过”；1–4 次：单行“合过N次”（蓝）；
-    // 5 次：上行“5 次”（金），下行小字“满级”。(Lv.5) 药丸标签已删除，次数列本身已说明。
-    const lvlCls = level >= 5 ? 'lvl lvl-max' : level > 0 ? 'lvl lvl-done' : 'lvl lvl-none';
-    const lvlTopText = level > 0 && level < 5 ? '合过' + level + '次' : level + ' 次';
-    const lvlSubText = level >= 5 ? '满级' : level === 0 ? '没合过' : '';
-    const lvlChildren = [create('span', { class: 'lvl-top' }, lvlTopText)];
-    if (lvlSubText) lvlChildren.push(create('span', { class: 'lvl-sub' }, lvlSubText));
-    const levelCell = create('td', { class: 'level' }, create('span', { class: lvlCls }, ...lvlChildren));
-    const adviceEl = create('span', { class: pillCls }, ...pillChildren);
+    const adviceEl = create('span', { class: 'pill ' + pill },
+      create('span', {}, adviceMatch[1]), create('span', { class: 'pill-en' }, adviceMatch[2]));
     const adviceCell = create('td', { class: 'advice' }, adviceEl);
+    if (data.ready && (data.craft || data.sellBetter)) {
+      adviceCell.append(create('div', { class: 'outcome ' + (data.craft ? 'pos' : 'neg') },
+        data.craft ? '值得合' : '卖散卡'));
+    }
+    const buyText = data.cost !== null ? cnyText(data.cost) : cards.length ? '待核价' : '—';
+    const netText = data.difference === null ? '—' : (data.difference > 0 ? '+' : '') + cnyText(data.difference);
+    const netClass = data.difference > 0 ? 'pos' : data.difference < 0 ? 'neg' : '';
+    const tr = create('tr', { class: [badge.foil ? 'foil' : '', data.ready ? 'done' : ''].filter(Boolean).join(' ') });
     tr.append(
       create('td', { class: 'game' }, gameCell),
-      levelCell,
-      create('td', { class: 'num' }, total ? have + '/' + total : '—'),
-      create('td', { class: 'num' }, need === null ? '—' : String(need)),
+      create('td', { class: 'level' }, levelLabel),
+      create('td', { class: 'num' }, data.total ? data.have + '/' + data.total : '—'),
+      create('td', { class: 'num' }, data.need === null || data.maxed ? '—' : String(data.need)),
       adviceCell,
       create('td', { class: 'num' }, buyText),
-      create('td', { class: 'num' }, dropText),
-      create('td', { class: 'num ' + netCls }, netText),
-      create('td', { class: 'num xp' }, xpText),
+      create('td', { class: 'num' }, data.sell === null ? '—' : cnyText(data.sell)),
+      create('td', { class: 'num ' + netClass }, netText),
+      create('td', { class: 'num xp' }, data.xp === null ? '—' : cnyText(data.xp) + ' /100XP'),
       checklist,
     );
     return tr;
   }
 
-  async function inspect(badge, controller, quotesFor) {
-    let result = {};
-    // Lv.5 也按正常经济性算（用户要求）：满级照样可以推荐花钱少、攒经验划算的。
+  async function inspectBadge(badge, controller) {
+    const result = {};
     try {
-      const cachedCards = getDetailCache(badge.appid, badge.foil);
-      let cards;
-      if (cachedCards && (!badge.total || cachedCards.length === badge.total)) {
-        cards = cachedCards;
-      } else {
-        const page = await readPage(badge.url, controller);
-        if (page.url.pathname.replace(/\/$/, '') !== badge.url.pathname.replace(/\/$/, '') ||
-            (page.url.searchParams.get('border') === '1') !== badge.foil) {
-          throw new Error('详情页跳转了，无法确认卡组');
-        }
-        cards = parseCards(page.doc);
-        setDetailCache(badge.appid, badge.foil, cards);
+      const page = await readPage(badge.url, controller);
+      if (page.url.pathname.replace(/\/$/, '') !== badge.url.pathname.replace(/\/$/, '') ||
+          (page.url.searchParams.get('border') === '1') !== badge.foil) {
+        throw new Error('详情页跳转了，无法确认卡组');
       }
-      // 汇率在扫描开始时已并行预取；这里第一次需要换算时等它回来，不阻塞徽章列表。
-      await ensureFx();
+      result.level = page.doc.querySelector('.badge_info_description')
+        ? badgeLevel(page.doc) ?? badge.level : badge.level;
+      result.state = badgeState(page.doc, result.level, badge.foil);
+      if (result.state === 'maxed' || result.state === 'verify') return result;
+
+      const cards = parseCards(page.doc);
       const have = cards.filter((card) => card.owned).length;
       const missing = cards.filter((card) => !card.owned);
-      result = { have, total: cards.length, missing, changed: have !== badge.have || cards.length !== badge.total, cards };
-      if (missing.length) {
-        const items = await quotesFor(badge.appid, cards.length, badge.foil);
-        result.items = items;
-        result.pricedMissing = missing.map((card) => {
-          const p = priceCard(items, card.name, badge.foil);
-          return { ...card, listing: p.item, cny: p.cny, estimated: p.estimated };
-        });
-        const known = result.pricedMissing.filter((c) => typeof c.cny === 'number');
-        result.buyTotal = known.length ? known.reduce((s, c) => s + c.cny, 0) : null;
-        result.buyComplete = known.length === missing.length;
-        result.sellOwned = ownedSellValue(cards, items, badge.foil, result.buyTotal, known.length);
-        if (typeof result.buyTotal === 'number') {
-          // 合成经济：合成到手 - 买卡，要大于直接卖散卡，才值得合（Lv.5 也一样）。
-          result.craftCash = DROP_NET - result.buyTotal;
-          result.worthCraft = result.craftCash > result.sellOwned;
-          result.bestProfit = result.worthCraft ? result.craftCash : result.sellOwned;
-          result.netVsSell = result.craftCash - result.sellOwned;
-          // 经验成本：攒 100XP 的净花费 = 买卡 + 放弃的散卡卖价 - 合成掉落到手。
-          result.xpCost = result.buyTotal + result.sellOwned - DROP_NET;
-        } else {
-          result.craftCash = null;
-          result.worthCraft = false;
-          result.bestProfit = 0;
-          result.netVsSell = null;
-          result.xpCost = null;
-        }
-      } else {
-        result.pricedMissing = [];
-        result.buyTotal = 0;
-        result.buyComplete = true;
-        result.sellOwned = 0;
-        result.craftCash = DROP_NET;
-        result.worthCraft = true;
-        result.bestProfit = DROP_NET;
-        result.netVsSell = DROP_NET;
-        result.xpCost = 0;
-      }
+      const changed = badge.have !== null && (have !== badge.have || cards.length !== badge.total);
+      Object.assign(result, { have, total: cards.length, changed, pricedMissing: missing, cards });
+      if (have === 0) result.sellOwned = 0;
+      if (!missing.length) result.buyTotal = 0;
+      else if (result.state === 'ready') result.state = 'open';
     } catch (error) {
       if (controller.signal.aborted) return null;
+      if (result.state !== 'ready' && badge.state !== 'ready') result.state = 'failed';
+      else result.state = 'ready';
       result.error = error.name === 'TimeoutError' ? 'Steam 响应超时' : error.message || '请求失败';
     }
     return result;
+  }
+
+  async function priceBadge(badge, result, signal, quotesFor, exchangeRates) {
+    try {
+      const { items, error } = await listingsForCards(badge, result.cards, quotesFor, signal);
+      if (error) result.error = error;
+      const rates = [...items.values()].some((item) => item.quote && item.quote.code !== 'CNY')
+        ? await exchangeRates() : { CNY: 1 };
+      if (!result.error && result.cards.some((card) => {
+        const quote = cardQuote(items, card.name, badge.foil)?.quote;
+        return quote && quoteToCNY(quote, rates) === null;
+      })) result.error = '部分价格暂时只能显示原币';
+      result.pricedMissing = result.pricedMissing.map((card) => {
+        const listing = cardQuote(items, card.name, badge.foil);
+        return { ...card, listing, cny: quoteToCNY(listing?.quote, rates) };
+      });
+      result.buyTotal = sumComplete(result.pricedMissing.map((card) => card.cny));
+      result.sellOwned = sumComplete(result.cards.filter((card) => card.owned)
+        .map((card) => quoteToCNY(cardQuote(items, card.name, badge.foil)?.sell, rates)));
+    } catch (error) {
+      if (!signal.aborted) {
+        result.error = error.name === 'TimeoutError' ? 'Steam 市场响应超时' : error.message || '取价失败';
+      }
+    }
   }
 
   function keepPanelPosition(panel, bar) {
     const clamp = (value, limit) => Math.max(0, Math.min(value, limit));
     const fit = (left, top) => {
       const size = panel.getBoundingClientRect();
-      panel.style.left = clamp(left, window.innerWidth - size.width) + 'px';
-      panel.style.top = clamp(top, window.innerHeight - size.height) + 'px';
+      panel.style.left = clamp(left, document.documentElement.clientWidth - size.width) + 'px';
+      panel.style.top = clamp(top, document.documentElement.clientHeight - size.height) + 'px';
       panel.style.right = 'auto';
       panel.style.bottom = 'auto';
     };
@@ -793,7 +640,7 @@
       button.go:hover { background: #8fd0f5; }
       :focus-visible { outline: 2px solid #66c0f4; outline-offset: 2px; }
       .panel, .show { position: fixed; right: 12px; bottom: 12px; z-index: 2147483647; }
-      .panel { display: flex; flex-direction: column; width: min(980px, 96vw); height: min(620px, calc(100vh - 24px)); max-width: calc(100vw - 12px); max-height: calc(100vh - 12px); min-width: min(320px, calc(100vw - 12px)); min-height: min(240px, calc(100vh - 12px)); resize: both; color: #d6e2ec; background: #171d29; border: 1px solid #2a475e; border-radius: 14px; overflow: hidden; box-shadow: 0 14px 44px #000a; font: 13.5px/1.5 "Segoe UI", system-ui, sans-serif; }
+      .panel { display: flex; flex-direction: column; width: min(980px, 96vw); height: min(620px, calc(100vh - 24px)); max-width: calc(100% - 24px); max-height: calc(100% - 24px); min-width: min(320px, calc(100% - 24px)); min-height: min(240px, calc(100% - 24px)); resize: both; color: #d6e2ec; background: #171d29; border: 1px solid #2a475e; border-radius: 14px; overflow: hidden; box-shadow: 0 14px 44px #000a; font: 13.5px/1.5 "Segoe UI", system-ui, sans-serif; }
       .show { font: 700 13px/1.5 "Segoe UI", system-ui, sans-serif; background: #66c0f4; color: #0f1922; border: 0; border-radius: 999px; padding: 10px 18px; box-shadow: 0 6px 20px #0008; }
       .show:hover { background: #8fd0f5; }
       [hidden] { display: none !important; }
@@ -808,6 +655,8 @@
       .sort-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 12px; border-top: 1px solid #232f3e; }
       .sort-row label { color: #8f98a3; font-size: 12px; }
       select.sort-select { background: #2a475e; color: #d6e2ec; border: 1px solid #3d5a73; border-radius: 8px; padding: 5px 8px; cursor: pointer; }
+      .scope { display: flex; flex-wrap: wrap; gap: 2px 12px; }
+      .scenario { width: 108px; color: #d6e2ec; background: #1b2838; border: 1px solid #3d5a73; border-radius: 6px; padding: 3px 6px; }
       .filter-btn { border-radius: 999px; padding: 4px 12px; font-size: 12px; }
       .filter-btn.active { background: #66c0f4; border-color: #66c0f4; color: #0f1922; font-weight: 700; }
       .progress-wrap { padding: 0 12px 4px; }
@@ -816,14 +665,14 @@
       .status, .summary { padding: 6px 12px; color: #8f98a3; font-size: 12px; }
       .summary { border-bottom: 1px solid #232f3e; }
       .scroll { flex: 1; overflow: auto; min-height: 0; }
-      table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+      table { width: 100%; min-width: 880px; table-layout: fixed; border-collapse: collapse; }
       col.c-game { width: 100px; }
       col.c-level { width: 65px; }
       col.c-have { width: 50px; }
       col.c-miss { width: 45px; }
       col.c-advice { width: 115px; }
       col.c-buy { width: 70px; }
-      col.c-drop { width: 65px; }
+      col.c-sell { width: 85px; }
       col.c-net { width: 70px; }
       col.c-xp { width: 105px; }
       col.c-detail { width: auto; min-width: 175px; }
@@ -853,7 +702,8 @@
       .game-cell a { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .foil-tag { flex: none; display: inline-block; margin-left: 0; padding: 1px 7px; border-radius: 999px; background: #3a2f14; color: #d8b26a; font-size: 11px; font-weight: 700; vertical-align: 1px; white-space: nowrap; }
       .foil td:first-child a { color: #d8b26a; }
-      tr.done { opacity: .55; }
+      tr.done { background: rgba(102,192,244,.06); }
+      .outcome { font-size: 11px; margin-top: 3px; }
       /* pill 绝不裁剪：inline-flex + 允许换行，中文一行、英文一行也行，
          哪怕字体比预期宽一号也不会少一块；格子本身也已是 overflow: visible。 */
       .pill { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: center; column-gap: 3px; padding: 4px 8px; border-radius: 999px; font-size: 12px; font-weight: 700; line-height: 1.3; max-width: 100%; box-sizing: border-box; white-space: normal; text-align: center; overflow: visible; }
@@ -863,8 +713,6 @@
       .pill-ready { background: #66c0f4; color: #0f1922; }
       .pill-max { background: #d8b26a; color: #0f1922; }
       .pill-warn { background: #3a3f4a; color: #efc58a; }
-      /* 合成次数列：上行是次数（"0 次" / "合过3次" / "5 次"），下行是小字状态
-         （"没合过" / "满级"）。65px 窄列，下行字号 10px，保证不裁剪、不溢出。 */
       td.level { text-align: center; padding: 6px 2px; overflow: visible; }
       .lvl { display: inline-flex; flex-direction: column; align-items: center; gap: 1px; padding: 3px 4px; border-radius: 8px; font-size: 11px; line-height: 1.3; white-space: nowrap; }
       .lvl-top { font-weight: 800; font-size: 12px; }
@@ -886,19 +734,29 @@
       .market { display: block; margin-top: 4px; font-size: 11px; color: #8f98a3; }
       .warn { color: #efc58a; }
       footer { font-size: 12px; color: #8f98a3; line-height: 1.6; padding: 10px 14px; border-top: 1px solid #232f3e; }
-      footer div + div { margin-top: 2px; }
+      footer summary { cursor: pointer; }
+      footer div { margin-top: 3px; }
       @media (max-width: 560px) { .stats { grid-template-columns: repeat(2, 1fr); } header { padding-inline: 10px; } header button { padding-inline: 8px; } }
 `);
     const show = create('button', { type: 'button', class: 'show' }, 'Steam 补卡助手');
     const start = create('button', { type: 'button', class: 'go' }, '扫描 (Scan)');
     const hide = create('button', { type: 'button' }, '收起 (Hide)');
-    const allPages = create('input', { type: 'checkbox' });
+    const thisPage = create('input', { type: 'radio', name: 'scan-scope', checked: '' });
+    const allPages = create('input', { type: 'radio', name: 'scan-scope' });
+    const scope = create('div', { class: 'scope', role: 'group', 'aria-label': '扫描范围 (Scan scope)' },
+      create('label', {}, thisPage, '当前页 (This page)'),
+      create('label', {}, allPages, '全部徽章页 (All pages)'));
     const fresh = create('input', { type: 'checkbox' });
-    const fast = create('input', { type: 'checkbox' });
+    const scenario = create('input', {
+      class: 'scenario', type: 'number', min: '0', max: '1000000', step: '0.01',
+      placeholder: '可选 (Optional)', inputmode: 'decimal',
+    });
+    try { scenario.value = localStorage.getItem(scenarioKey) ?? ''; } catch {}
     const status = create('div', { class: 'status', role: 'status' }, '点击「扫描」读取此页的卡牌徽章。(Click Scan to read badges on this page.)');
     const summary = create('div', { class: 'summary' }, '尚未扫描 (Not scanned yet)');
     const body = create('tbody');
-    const headings = ['游戏', '合成次数 (Crafted)', '已收集', '缺卡', '建议', '买卡', '掉落物', '盈亏', '经验成本', '缺卡明细'];
+    const headings = ['游戏', '合成次数 (Crafted)', '已收集', '缺卡', '建议', '补卡 (¥)', '散卡参考 (¥)',
+      '合成差额 (¥)', '经验成本', '缺卡明细'];
     const table = create('table', {},
       create('colgroup', {},
         create('col', { class: 'c-game' }),
@@ -907,7 +765,7 @@
         create('col', { class: 'c-miss' }),
         create('col', { class: 'c-advice' }),
         create('col', { class: 'c-buy' }),
-        create('col', { class: 'c-drop' }),
+        create('col', { class: 'c-sell' }),
         create('col', { class: 'c-net' }),
         create('col', { class: 'c-xp' }),
         create('col', { class: 'c-detail' }),
@@ -934,39 +792,49 @@
     const sortSelect = create('select', { class: 'sort-select', 'aria-label': '排序方式 (Sort by)' },
       create('option', { value: 'buy' }, '买卡花费升序 (Buy cost ↑)'),
       create('option', { value: 'xp' }, '攒经验性价比 (XP cost ↑)'),
-      create('option', { value: 'sell' }, '卖卡收益降序 (Sell value ↓)'),
+      create('option', { value: 'sell' }, '散卡参考降序 (Sell estimate ↓)'),
       create('option', { value: 'missing' }, '缺卡最少 (Missing ↑)'),
       create('option', { value: 'level' }, '合成次数升序 (Crafted ↑)'),
     );
     const filterAll = create('button', { type: 'button', class: 'filter-btn active' }, '全部 (All)');
+    const filterReady = create('button', { type: 'button', class: 'filter-btn' }, '只看已齐 (Ready only)');
     const filterCraft = create('button', { type: 'button', class: 'filter-btn' }, '只看值得合 (Craft only)');
     const filterSell = create('button', { type: 'button', class: 'filter-btn' }, '只看卖散卡 (Sell only)');
     const sortRow = create('div', { class: 'sort-row' },
       create('label', {}, '排序 (Sort) ', sortSelect),
-      filterAll, filterCraft, filterSell,
+      filterAll, filterReady, filterCraft, filterSell,
     );
     const bar = create('header', {}, create('strong', {}, 'Steam 补卡助手 (Steam Card Helper)'), start, hide);
     const panel = create('section', { class: 'panel', 'aria-label': 'Steam 补卡助手', hidden: '' },
       bar,
       stats,
       create('div', { class: 'options' },
-        create('label', {}, allPages, '从第 1 页扫描全部徽章 (Scan all pages)'),
+        scope,
         create('label', {}, fresh, '重新取价 (Refresh prices)'),
-        create('label', {}, fast, '只扫当前页 (Fast, current page only)'),
+        create('label', {}, '预计掉落到手 ¥ (Net drops) ', scenario),
       ),
       sortRow,
       status, progressWrap, summary,
       create('div', { class: 'scroll', tabindex: '0', 'aria-label': '缺卡和市场报价' }, table),
-      create('footer', {},
-        create('div', {}, '报价为 Steam 当前在售最低参考价，已换算人民币，缓存最多 60 分钟。掉落物按到手价 ¥0.51 算（已扣 15% 手续费）。* = 同游戏均价估算。点击缺卡芯片可直接打开市场购买。'),
-        create('div', {}, 'Prices are the lowest listings on Steam, converted to CNY, cached up to 60 min. Drop value is net ¥0.51 after 15% fee. * = average estimate. Click a missing-card chip to open its Market listing and buy it.'),
-      ),
+      create('footer', {}, create('details', {},
+        create('summary', {}, '价格与经验成本说明 (Price notes)'),
+        create('div', {}, '补卡按 Steam 最低在售价换算人民币。散卡参考为用于合成的已有卡各一张，按同价挂售并扣费估算。'),
+        create('div', {}, '填入预计掉落净值后，合成差额 = 掉落 − 补卡 − 散卡参考。经验成本为每 100 XP 的补卡与散卡成本之和，填写掉落净值后减去该值。'),
+        create('div', {}, 'Prices are based on lowest asks. Sell estimates deduct listed fees. Net difference compares crafting with selling the cards used. Quotes are cached for up to 60 min.'),
+      )),
     );
     shadow.append(style, show, panel);
     document.body.append(host);
     const fitPanel = keepPanelPosition(panel, bar);
+    function updateScope() {
+      const current = new URL(location.href);
+      scope.hidden = !(Number(current.searchParams.get('p')) > 1 || nextBadgePage(document, current));
+      if (scope.hidden) thisPage.checked = true;
+    }
+    updateScope();
 
     show.addEventListener('click', () => {
+      updateScope();
       panel.hidden = false;
       show.hidden = true;
       fitPanel();
@@ -978,162 +846,186 @@
       show.focus();
     });
 
-    // ── 排序 / 筛选状态：只对已扫出的数据重排，不重新扫描 ──
     let currentBadges = [];
     let currentResults = new Map();
-    let currentSort = 'buy';
     let currentFilter = 'all';
-    function metricFor(badge, result) {
-      const r = result || {};
-      const ready = badge.ready || r.missing?.length === 0;
-      const level = badge.level ?? 0;
-      return {
-        ready,
-        // Lv.5 也正常参与推荐：已齐的满级徽章和其他已齐徽章一样钉在前面。
-        craftable: ready,
-        level,
-        cost: typeof r.buyTotal === 'number' ? r.buyTotal : Infinity,
-        // 经验成本正常算：Lv.5 按和其他等级一样的公式参与攒经验排序，不再排最后。
-        xp: ready ? 0 : (typeof r.xpCost === 'number' ? r.xpCost : Infinity),
-        sell: typeof r.sellOwned === 'number' ? r.sellOwned : 0,
-        profit: typeof r.netVsSell === 'number' ? r.netVsSell : -Infinity,
-        missing: typeof r.missing?.length === 'number' ? r.missing.length
-          : (Number.isInteger(badge.total) && Number.isInteger(badge.have) ? badge.total - badge.have : 0),
-      };
-    }
-    function applySortAndFilter() {
-      if (!currentBadges.length) return;
-      let list = [...currentBadges];
-      if (currentFilter === 'craft') {
-        list = list.filter((b) => currentResults.get(b)?.worthCraft);
-      } else if (currentFilter === 'sell') {
-        list = list.filter((b) => {
-          const r = currentResults.get(b);
-          const ready = b.ready || r?.missing?.length === 0;
-          return !ready && r && !r.worthCraft && typeof r.buyTotal === 'number';
-        });
-      }
-      const m = (b) => metricFor(b, currentResults.get(b));
-      list.sort((a, b) => {
-        const A = m(a), B = m(b);
-        if (currentSort === 'sell') return B.sell - A.sell || a.name.localeCompare(b.name, 'zh-CN');
-        // 合成次数升序：没合成过的排最前，合过1次、2次……依次往后，合过5次（满级）最后。
-        if (currentSort === 'level') return A.level - B.level || a.name.localeCompare(b.name, 'zh-CN');
-        if (A.craftable !== B.craftable) return Number(B.craftable) - Number(A.craftable);
-        if (currentSort === 'xp') return A.xp - B.xp;
-        if (currentSort === 'missing') return A.missing - B.missing;
-        return A.cost - B.cost;
-      });
-      body.replaceChildren(...list.map((badge) => rowFor(badge, currentResults.get(badge))));
-    }
-    sortSelect.addEventListener('change', () => { currentSort = sortSelect.value; applySortAndFilter(); });
-    function setFilter(mode, btn) {
-      currentFilter = mode;
-      for (const b of [filterAll, filterCraft, filterSell]) b.classList.toggle('active', b === btn);
-      applySortAndFilter();
-    }
-    filterAll.addEventListener('click', () => setFilter('all', filterAll));
-    filterCraft.addEventListener('click', () => setFilter('craft', filterCraft));
-    filterSell.addEventListener('click', () => setFilter('sell', filterSell));
-    fast.addEventListener('change', () => { allPages.disabled = fast.checked; });
-
     let controller;
+
+    function dropValue() {
+      return scenario.value && scenario.validity.valid ? scenario.valueAsNumber : null;
+    }
+
+    function applySortAndFilter(render = true) {
+      const drop = dropValue();
+      const by = sortSelect.value;
+      const rows = currentBadges.map((badge) => {
+        const result = currentResults.get(badge);
+        return { badge, result, ...metrics(badge, result, drop) };
+      });
+      let visible = currentFilter === 'all' ? rows : rows.filter((row) => row[currentFilter]);
+      const field = { buy: 'cost', xp: 'xp', sell: 'sell', missing: 'need', level: 'level' }[by];
+      const sortValue = (row) => row[field] == null || (by === 'missing' && row.maxed)
+        ? Infinity : (by === 'sell' ? -row[field] : row[field]);
+      visible = visible.sort((a, b) => sortValue(a) - sortValue(b) ||
+        a.badge.name.localeCompare(b.badge.name, 'zh-CN'));
+      if (render) body.replaceChildren(...visible.map(({ badge, result }) => rowFor(badge, result, drop)));
+
+      const ready = rows.filter((row) => row.ready).length;
+      const open = rows.filter((row) => row.state === 'open' || row.state === 'ready');
+      const missing = open.reduce((sum, row) => sum + (row.need ?? 0), 0);
+      const unknown = rows.filter((row) => row.state === 'failed' ||
+        row.state === 'verify' || (!row.maxed && row.need === null)).length;
+      const craft = rows.filter((row) => row.craft).length;
+      const priced = open.filter((row) => !row.ready && row.cost !== null).length;
+      const maxed = rows.filter((row) => row.maxed).length;
+      statBadges.textContent = String(rows.length);
+      statReady.textContent = String(ready);
+      statMissing.textContent = String(missing);
+      statCraft.textContent = drop === null ? '—' : String(craft);
+      summary.textContent = [
+        '显示 ' + visible.length + '/' + rows.length + ' 套',
+        '完整核价 ' + priced + ' 套',
+        '已满级 ' + maxed + ' 套',
+        unknown ? unknown + ' 套进度待确认' : '',
+      ].filter(Boolean).join(' · ');
+    }
+
+    sortSelect.addEventListener('change', () => applySortAndFilter());
+    const filters = [
+      [filterAll, 'all'], [filterReady, 'ready'], [filterCraft, 'craft'], [filterSell, 'sellBetter'],
+    ];
+    for (const [button, mode] of filters) {
+      button.setAttribute('aria-pressed', String(mode === currentFilter));
+      button.addEventListener('click', () => {
+        currentFilter = mode;
+        for (const [item] of filters) {
+          item.classList.toggle('active', item === button);
+          item.setAttribute('aria-pressed', String(item === button));
+        }
+        applySortAndFilter();
+      });
+    }
+    scenario.addEventListener('input', () => {
+      if (scenario.validity.valid) {
+        try { localStorage.setItem(scenarioKey, scenario.value); } catch {}
+      }
+      if (currentBadges.length) applySortAndFilter();
+    });
+
+    const controls = [thisPage, allPages, fresh, scenario, sortSelect, ...filters.map(([button]) => button)];
     start.addEventListener('click', async () => {
       if (controller) {
         controller.abort(new Error('已停止扫描'));
+        start.disabled = true;
         status.textContent = '正在停止扫描…';
         return;
       }
 
-      controller = new AbortController();
+      updateScope();
+      const run = new AbortController();
+      controller = run;
       start.textContent = '停止 (Stop)';
-      allPages.disabled = true;
-      fresh.disabled = true;
-      fast.disabled = true;
+      for (const input of controls) input.disabled = true;
       body.replaceChildren();
       summary.textContent = '正在扫描 (Scanning)…';
+      for (const stat of [statBadges, statReady, statMissing, statCraft]) stat.textContent = '—';
+      progressFill.style.width = '0%';
+      currentBadges = [];
+      currentResults = new Map();
       const cache = cachedQuotes();
       const inflight = new Map();
       const useCache = !fresh.checked;
-      async function quotesFor(appid, expectedCount, foil) {
-        if (useCache && cache.has(appid)) return cache.get(appid).items;
-        if (!inflight.has(appid)) {
-          const task = fetchMarketListings(appid, expectedCount, foil, controller).then((items) => {
-            if (items.some((item) => item.quote)) cache.set(appid, { time: Date.now(), items });
+      const drop = dropValue();
+      let marketSlot = 0;
+      let fxPromise;
+      const exchangeRates = () => (fxPromise ??= loadFx(run.signal));
+
+      async function quotesFor(appid, term = '') {
+        const key = JSON.stringify([appid, term]);
+        if (useCache && cache.has(key)) return cache.get(key).items;
+        if (!inflight.has(key)) {
+          const task = (async () => {
+            const time = Math.max(Date.now(), marketSlot);
+            marketSlot = time + marketInterval;
+            await delayUntil(time, run.signal);
+            run.signal.throwIfAborted();
+            const url = marketUrl(appid, term);
+            const page = await readPage(url, run);
+            const items = getListings(page.doc, appid, term);
+            if (items.some((item) => item.quote)) cache.set(key, { time: Date.now(), items });
             return items;
-          });
-          inflight.set(appid, task);
+          })();
+          inflight.set(key, task);
         }
-        return inflight.get(appid);
+        return inflight.get(key);
       }
 
       try {
-        // 汇率并行预取：不阻塞徽章列表扫描，第一次需要换算时再等它回来。
-        fxReadyPromise = loadFx();
-        progressFill.style.width = '0%';
-        statBadges.textContent = '—'; statReady.textContent = '—';
-        statMissing.textContent = '—'; statCraft.textContent = '—';
-        const scan = await scanBadges(allPages.checked && !fast.checked, controller, status);
-        const pending = scan.badges.filter((badge) => !badge.ready);
-        const results = new Map();
+        const scan = await scanBadges(allPages.checked, run, status);
+        currentBadges = scan.badges;
+        const pending = scan.badges.filter((badge) => badge.state !== 'maxed');
         const rows = new Map();
         for (const badge of scan.badges) {
-          const row = rowFor(badge);
+          const row = rowFor(badge, null, drop);
           rows.set(badge, row);
           body.append(row);
         }
 
-        let cursor = 0;
-        let finished = 0;
-        async function worker() {
-          while (!controller.signal.aborted && cursor < pending.length) {
-            const badge = pending[cursor++];
-            const result = await inspect(badge, controller, quotesFor);
-            if (!result) return;
-            results.set(badge, result);
-            rows.get(badge).replaceWith(rowFor(badge, result));
-            status.textContent = '已检查 ' + (++finished) + '/' + pending.length + ' 套待补卡徽章';
-            progressFill.style.width = Math.round(finished / Math.max(1, pending.length) * 100) + '%';
-          }
+        function updateRow(badge, result) {
+          currentResults.set(badge, result);
+          const row = rowFor(badge, result, drop);
+          rows.get(badge).replaceWith(row);
+          rows.set(badge, row);
         }
-        await Promise.all([worker(), worker(), worker(), worker()]);
 
-        currentBadges = scan.badges;
-        currentResults = results;
-        progressFill.style.width = '100%';
+        async function processRows(badges, process, label, from, to) {
+          let cursor = 0;
+          let finished = 0;
+          async function worker() {
+            while (!run.signal.aborted && cursor < badges.length) {
+              const badge = badges[cursor++];
+              const result = await process(badge);
+              if (result) updateRow(badge, result);
+              if (!run.signal.aborted) {
+                finished++;
+                status.textContent = label + ' ' + finished + '/' + badges.length + ' 套';
+                progressFill.style.width = Math.round(from + (to - from) * finished / badges.length) + '%';
+              }
+            }
+          }
+          await Promise.all([worker(), worker(), worker()]);
+          return finished;
+        }
+
+        const checked = await processRows(pending,
+          (badge) => inspectBadge(badge, run), '正在核对持有卡牌', 0, 55);
+        applySortAndFilter(false);
+
+        const toPrice = pending.filter((badge) => currentResults.get(badge)?.cards);
+        const priced = await processRows(toPrice, async (badge) => {
+          const result = currentResults.get(badge);
+          await priceBadge(badge, result, run.signal, quotesFor, exchangeRates);
+          return result;
+        }, '正在获取市场报价', 55, 100);
+
+        if (!run.signal.aborted && scan.badges.length && !scan.pageError) progressFill.style.width = '100%';
         applySortAndFilter();
-        saveCache(cache);
 
-        const nowReady = scan.badges.filter((badge) => badge.ready || results.get(badge)?.missing?.length === 0).length;
-        const missingCount = pending.reduce((sum, badge) =>
-          sum + (results.get(badge)?.missing?.length ??
-            (Number.isInteger(badge.total) && Number.isInteger(badge.have) ? badge.total - badge.have : 0)), 0);
-        const craftCount = [...results.values()].filter((r) => r.worthCraft).length;
-        const totalBest = [...results.values()].reduce((s, r) =>
-          s + (typeof r.bestProfit === 'number' ? r.bestProfit : 0), 0);
-        const pricedCount = [...results.values()].filter((r) => typeof r.buyTotal === 'number').length;
-        const maxedCount = scan.badges.filter((badge) => (badge.level ?? 0) >= 5).length;
-        statBadges.textContent = String(scan.badges.length);
-        statReady.textContent = String(nowReady);
-        statMissing.textContent = String(missingCount);
-        statCraft.textContent = String(craftCount);
-        summary.textContent = '已识别 ' + scan.badges.length + ' 套 (Badges) · 已齐 ' + nowReady +
-          ' 套 (Ready) · 缺 ' + missingCount + ' 张 (Missing) · 值得合 ' + craftCount +
-          ' 个 (Craft) · 按建议操作总收益 ' + cnyText(totalBest) + ' (Total best profit)' +
-          ' · 可完整核价 ' + pricedCount + ' 套 · 已满级 ' + maxedCount + ' 套 (Maxed)';
         const resultText = scan.badges.length
-          ? '已扫描 ' + scan.pages + ' 页，检查 ' + finished + '/' + pending.length + ' 套待补卡徽章'
-          : '这次没有识别到可统计的卡组，请确认页面展示了收集进度';
-        status.textContent = [resultText, scan.ignored ? scan.ignored + ' 个条目未显示可识别进度' : '',
-          scan.pageError, controller.signal.aborted ? controller.signal.reason?.message : '']
-          .filter((part, index, list) => part && list.indexOf(part) === index).join(' · ');
+          ? '已扫描 ' + scan.pages + ' 页 · 核对持有 ' + checked + '/' + pending.length +
+            ' 套 · 查询报价 ' + priced + '/' + toPrice.length + ' 套'
+          : '这次没有识别到卡牌徽章';
+        status.textContent = [...new Set([
+          resultText, scan.ignored ? scan.ignored + ' 个条目无可识别卡组' : '',
+          scan.pageError, run.signal.aborted ? run.signal.reason?.message : '',
+        ].filter(Boolean))].join(' · ');
       } catch (error) {
         status.textContent = '扫描中断：' + (error.message || '未知错误');
       } finally {
+        saveCache(cache);
         controller = null;
-        allPages.disabled = false;
-        fresh.disabled = false;
-        fast.disabled = false;
+        for (const input of controls) input.disabled = false;
+        start.disabled = false;
         start.textContent = '重新扫描 (Rescan)';
       }
     });

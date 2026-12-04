@@ -1,71 +1,38 @@
 # Steam 补卡助手 / Steam Card Helper
 
-> 中文优先 | Chinese first, English below
+Steam 补卡助手是一个适用于 Tampermonkey 的脚本。它在 Steam 徽章页显示已集齐的卡组、下一次可合成的等级和补卡成本。
 
-## 中文
+## 安装与使用
 
-**Steam 补卡助手** 是一个 Tampermonkey 油猴脚本，帮你在 Steam 徽章页一键算清楚：哪些徽章值得合成，哪些直接卖散卡更划算。
+1. 安装 [Tampermonkey](https://www.tampermonkey.net/)。
+2. 安装 [steam-card-helper.user.js](https://raw.githubusercontent.com/yuguanghang516/steam-card-helper/main/steam-card-helper.user.js)。
+3. 打开 [Steam 徽章页](https://steamcommunity.com/my/badges/)，点击右下角的「Steam 补卡助手」，然后点击「扫描」。
 
-### 功能
+扫描会读取当前页所有已加载的徽章，包括需要滚动才能看到的行。Steam 提供分页时，可以选「当前页」或「全部徽章页」。「重新取价」在所选范围内跳过市场报价缓存，每次扫描都会重新核对持有情况。
 
-- 扫描徽章页全部卡牌徽章（普通 + 闪亮）
-- 抓详情页拿每张卡的拥有状态
-- 从 Steam 市场批量取价（自动换算人民币）
-- 算每套徽章的买卡成本、已有散卡卖价、合成掉落到手价
-- 给出建议：**值得合** / **卖散卡**，按买卡花费从低到高排序
+普通徽章与闪亮徽章分别统计。普通游戏徽章一般最多合成 5 次，闪亮游戏徽章合成 1 次。尚可升级的徽章会显示下一级，已满级的徽章不会计入补卡建议或经验成本。部分活动徽章的规则不同，可在 Steam 的徽章详情页核实。[Steam 集换式卡牌说明](https://steamcommunity.com/tradingcards/faq)
 
-### 安装
+### 怎样看报价
 
-1. 浏览器装好 [Tampermonkey](https://www.tampermonkey.net/)
-2. 点这里安装：[steam-card-helper.user.js](https://raw.githubusercontent.com/yuguanghang516/steam-card-helper/main/steam-card-helper.user.js)
-3. 打开 Steam 徽章页 `https://steamcommunity.com/my/badges`，点右下角「补卡助手」→「扫描」
-
-更新：Tampermonkey 里点「检查更新」即可拉取新版。
-
-### 决策逻辑
-
-- 合成掉落：1 表情 + 1 背景，约 ¥0.60，市场价到手约 ¥0.51（已扣 15% 手续费）
-- 值得合，当且仅当：`合成到手 - 买卡成本 > 直接卖散卡`
-- 否则卖散卡更划算，不要为了 ¥0.51 的掉落烧掉好几块钱的散卡
-
-### 注意
-
-- 市场搜索只认英文游戏名，脚本内部用英文名定价，界面显示中文
-- 闪亮卡价格是普通卡的 10-20 倍，脚本会区分普通卡和闪亮卡
-- `*` 表示该价格是同游戏均价估算，不是精确价
-- 首次扫描约 2 分钟（会限流保护），缓存命中约 5 秒
-
----
+- 「补卡」按每张缺卡的 Steam 最低在售价估算。缺少任意一张的报价时，整套显示「待核价」。确认了商品名称的卡片可打开对应挂单页，其余卡片打开按游戏和卡名筛选的市场搜索。
+- 「散卡参考」是合成将消耗的已有卡各一张，按同价挂售并扣除 Steam 返回的费用估算。实际成交取决于市场。
+- 「预计掉落到手」可留空。填入金额后，合成差额按「掉落到手 − 补卡成本 − 散卡参考」计算。经验成本按每 100 XP 计算，包含补卡成本与被消耗卡牌的参考价值，填了掉落净值后再减去该金额。
+- 市场报价最多缓存 60 分钟。外币仍显示原价，可用的汇率来自 [ExchangeRate-API](https://www.exchangerate-api.com/docs/free)，折算结果为人民币参考值。Steam 市场限流时会保留已核对的徽章和已取得的报价。
 
 ## English
 
-**Steam Card Helper** is a Tampermonkey userscript that scans your Steam badges page and tells you which badges are worth crafting and which are better sold as loose cards.
+Steam Card Helper is a Tampermonkey userscript for tracking completed card sets, badge levels, and the cost of buying missing cards.
 
-### Features
+1. Install [Tampermonkey](https://www.tampermonkey.net/) and [the userscript](https://raw.githubusercontent.com/yuguanghang516/steam-card-helper/main/steam-card-helper.user.js).
+2. Open [your Steam badges](https://steamcommunity.com/my/badges/) and click **Steam 补卡助手**, then **Scan**.
+3. If the Steam page has pagination, choose **This page** or **All pages**. **Refresh prices** bypasses cached Market quotes. Ownership is checked on every scan.
 
-- Scans all trading card badges (regular + foil)
-- Fetches card ownership from each badge detail page
-- Batch-fetches prices from the Steam Community Market (converted to CNY)
-- Calculates buy cost, loose-card sell value, and crafting drop value per set
-- Recommends **Craft** / **Sell loose cards**, sorted by buy cost ascending
+Regular and foil badges are tracked separately. Earned craft counts show the next level or maxed status. Completed sets remain visible if Steam limits Market requests.
 
-### Install
+Buy costs use the lowest listed price for each missing card. The sell column estimates what the cards consumed by crafting could yield at those ask prices after the listed fees. Enter an optional net drop estimate to compare crafting with selling. Foreign prices are shown in their original currency and converted to CNY when a rate is available.
 
-1. Install [Tampermonkey](https://www.tampermonkey.net/)
-2. Install here: [steam-card-helper.user.js](https://raw.githubusercontent.com/yuguanghang516/steam-card-helper/main/steam-card-helper.user.js)
-3. Open your Steam badges page `https://steamcommunity.com/my/badges`, click the "补卡助手" button at the bottom right, then "扫描" (Scan)
+## 测试 / Tests
 
-Updates: Click "Check for updates" in Tampermonkey to pull the latest version.
+运行 `node --test`。测试使用本机的 Chrome、Edge 或 Chromium，并向脚本提供模拟的 Steam 页面。浏览器如果安装在自定义位置，可通过 `CHROME_PATH` 指定完整的可执行文件路径。
 
-### Crafting logic
-
-- Crafting drops: 1 emoticon + 1 background, about ¥0.60 gross, about ¥0.51 net after the 15% market fee
-- Worth crafting if and only if: `net drop value - buy cost > loose-card sell value`
-- Otherwise, selling the loose cards is more profitable — don't burn several yuan of cards for a ¥0.51 drop
-
-### Notes
-
-- Market search only accepts English game names; the script prices in English internally and displays in Chinese
-- Foil cards cost 10-20x regular cards; the script distinguishes foil from regular
-- `*` means the price is an average estimate for the same game, not an exact price
-- First scan takes about 2 minutes (rate-limit protected); cached scans take about 5 seconds
+Run `node --test` for browser regressions. Use `CHROME_PATH` to point to an executable in a custom location.
