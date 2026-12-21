@@ -14,8 +14,8 @@ Steam 补卡助手是一个适用于 Tampermonkey 的脚本。它在 Steam 徽�
 
 ### 2.5.3 更新
 
-- 扫描全部徽章页时，如果 Steam 跳到非预期页码，助手会停止翻页，保留已读取的徽章并提示异常。进度条不会显示 100%。
-- 选择「重新取价」后，如果某个游戏的市场主查询失败，旧缓存会保留到原有效期结束。主查询成功后会清除该游戏的旧报价，包括按卡名缓存的报价。后续单卡查询失败或没有有效挂单时，缺卡成本显示「待核价」。
+- 扫描全部徽章页时，如果 Steam 跳到非预期页码，助手会停止翻页，保留已读取的徽章并提示异常，进度条不会显示 100%。
+- 选择「重新取价」后，如果某个游戏的市场主查询失败，旧缓存会保留到原有效期结束。主查询成功后会清除该游戏的旧报价（含按卡名缓存的报价），缺卡查询失败或没有有效挂单时，补卡成本显示「待核价」，下一轮扫描也不再沿用旧报价。
 
 ### 怎样看报价
 
@@ -38,11 +38,15 @@ Buy costs use the lowest listed price for each missing card. The sell column est
 
 ### Changes in 2.5.3
 
-- If Steam redirects an all-pages scan to an unexpected page number, the helper stops paging, keeps the badges already read and reports an incomplete scan.
-- **Refresh prices** preserves cached quotes until their original expiry if the game's main Market query fails. A successful main query clears old quotes for that game, including individual card searches. Missing cards without a valid offer remain unpriced even if a follow-up search fails.
+- If Steam redirects an all-pages scan to an unexpected page number, the helper stops paging, keeps the badges already read, and reports an incomplete scan without showing 100% progress.
+- **Refresh prices** preserves cached quotes until their original expiry if the game's main Market query fails. A successful main query clears old quotes for that game, including per-card searches, so subsequent scans do not reuse stale quotes when no valid offer is returned or a follow-up search fails.
 
 ## 测试 / Tests
 
-运行 `node --test`。测试使用本机的 Chrome、Edge 或 Chromium，并向脚本提供模拟的 Steam 页面。浏览器如果安装在自定义位置，可通过 `CHROME_PATH` 指定完整的可执行文件路径。
+在仓库根目录运行 `node --test` 即可执行离线回归测试。测试使用本机无头 Chrome、Edge 或 Chromium，并通过模拟的 Steam 页面和市场数据离线运行，无需登录 Steam 或访问外网。如果浏览器不在默认路径，可通过 `CHROME_PATH` 指定可执行文件路径。以下是 Bash 示例。
 
-Run `node --test` for browser regressions. Use `CHROME_PATH` to point to an executable in a custom location.
+```bash
+CHROME_PATH=/path/to/chromium node --test
+```
+
+Run `node --test` from the repository root for offline browser regressions. Tests launch a local headless Chrome, Edge, or Chromium against simulated Steam pages and Market responses, requiring no Steam login or network access. Set `CHROME_PATH` if the browser executable is in a custom location (for example, `CHROME_PATH=/path/to/chromium node --test`).
