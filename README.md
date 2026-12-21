@@ -1,3 +1,4 @@
+<p align="center"><img src="assets/logo.svg" width="88" height="88" alt="Steam Card Helper"></p>
 <h1 align="center">Steam 补卡助手</h1>
 <p align="center">在 Steam 徽章页看清还缺哪几张卡、补齐要花多少钱，以及先合哪套升级更省钱。</p>
 <p align="center">
@@ -12,7 +13,7 @@
 
 ![补卡助手在同一张表中展示已集齐、缺卡、闪亮卡和待核价的卡组](docs/preview.png)
 
-*2.5.3 脚本运行截图。游戏名、持卡情况和价格均为模拟数据。*
+*2.5.4 脚本运行截图。游戏名、持卡情况和价格均为模拟数据。*
 
 ## 开始使用
 
@@ -43,9 +44,10 @@
 </details>
 
 <details>
-<summary><strong>2.5.3 更新与离线测试</strong></summary>
+<summary><strong>近期更新与离线测试</strong></summary>
 
-- 翻页跳回错误页码时停止翻页，保留已读徽章，进度条不再误报 100%。
+- **2.5.4** 闪亮标签移到游戏名下方，给标题留出整列宽度。
+- **2.5.3** 翻页跳回错误页码时停止翻页，保留已读徽章，进度条不再误报 100%。
 - 重新取价时，游戏市场主查询失败会保留原缓存至过期。主查询成功后清除该游戏旧报价，包括按卡名查询的缓存，避免下一次扫描又显示旧价。
 
 在仓库根目录运行 <code>node --test</code>。测试使用模拟页面和本地 Chrome、Edge 或 Chromium，无需登录 Steam。自定义浏览器路径可在 Bash 中运行 <code>CHROME_PATH=/path/to/chromium node --test</code>。

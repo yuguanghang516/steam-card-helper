@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Steam 补卡助手 - Steam Card Helper
 // @namespace    https://github.com/yuguanghang516/steam-card-helper
-// @version      2.5.3
+// @version      2.5.4
 // @description  Steam 徽章补卡助手：扫描徽章页、核对卡价与合成成本。Steam badge helper: scan badges and compare card prices and crafting costs.
 // @description:zh  Steam 徽章补卡助手：扫描徽章页、核对卡价与合成成本
 // @description:en  Steam badge helper: scan badges and compare card prices and crafting costs
@@ -709,8 +709,8 @@
       .neg { color: #e0776a; }
       a { color: #66c0f4; text-decoration: none; }
       a:hover { text-decoration: underline; }
-      .game-cell { display: flex; align-items: center; gap: 4px; min-width: 0; }
-      .game-cell a { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .game-cell { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; min-width: 0; }
+      .game-cell a { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .foil-tag { flex: none; display: inline-block; margin-left: 0; padding: 1px 7px; border-radius: 999px; background: #3a2f14; color: #d8b26a; font-size: 11px; font-weight: 700; vertical-align: 1px; white-space: nowrap; }
       .foil td:first-child a { color: #d8b26a; }
       tr.done { background: rgba(102,192,244,.06); }

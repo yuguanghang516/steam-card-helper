@@ -1,3 +1,4 @@
+<p align="center"><img src="assets/logo.svg" width="88" height="88" alt="Steam Card Helper"></p>
 <h1 align="center">Steam Card Helper</h1>
 <p align="center">See which cards you need, what they cost, and which badge gives you the cheapest XP.</p>
 <p align="center">
@@ -9,7 +10,7 @@
 
 ![The scan panel showing complete sets, regular and foil prices, and missing quotes](docs/preview.png)
 
-*Version 2.5.3 running with simulated games, holdings and prices.*
+*Version 2.5.4 running with simulated games, holdings and prices.*
 
 ## Get started
 
@@ -34,9 +35,10 @@ Buy costs use the lowest listing for each missing card. A missing quote leaves t
 
 Every scan rechecks ownership. **Refresh prices** bypasses the 60-minute quote cache. If Steam rate-limits requests, the helper keeps results collected so far.
 
-## Changes in 2.5.3
+## Recent changes
 
-- Unexpected page redirects stop pagination, preserve earlier results and leave progress below 100%.
+- **2.5.4** Foil labels now sit below game titles so the title can use the full column width.
+- **2.5.3** Unexpected page redirects stop pagination, preserve earlier results and leave progress below 100%.
 - A failed main Market query leaves cached quotes until expiry. A successful manual refresh clears previous quotes for the game, including individual card searches, so unavailable offers stay unpriced.
 
 ## Offline tests

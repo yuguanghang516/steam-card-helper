@@ -317,6 +317,9 @@ async function scenarios(variant, width) {
       check(!didRequest((url) => url.pathname.includes('/gamecards/2/')), 'Maxed sets do not request detail or prices');
       check(row('Four crafts').querySelectorAll('.chip').length === 1, 'Explicit zero overrides the owned class');
       check(row('Four crafts').querySelector('.chip').href.endsWith('1-B%20(Trading%20Card)'), 'Confirmed hash opens the listing');
+      const foilCell = row('Uncrafted foil').querySelector('.game-cell');
+      check(foilCell.querySelector('.foil-tag').getBoundingClientRect().top >= foilCell.querySelector('a').getBoundingClientRect().bottom,
+        'Foil label sits below the game title');
       check(row('Uncrafted foil').textContent.includes('¥5.00'), 'Foil prices stay distinct from regular cards');
       check(row('Partial prices').cells[5].textContent === '待核价', 'Partial quotes never become the full cost');
       check(row('Partial prices').querySelectorAll('.chip')[1].href.includes('q=C'), 'Unknown hash uses filtered search');
