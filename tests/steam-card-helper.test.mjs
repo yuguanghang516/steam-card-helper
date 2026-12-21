@@ -49,7 +49,8 @@ async function runInBrowser(variant, width) {
 }
 
 for (const [variant, width] of [
-  ['workflow', 1280], ['workflow', 500], ['pagination', 1280], ['rate-limit', 1280], ['cancel', 1280], ['foreign', 1280],
+  ['workflow', 1280], ['workflow', 500], ['pagination', 1280], ['pagination-redirect', 1280],
+  ['refresh-empty', 1280], ['rate-limit', 1280], ['cancel', 1280], ['foreign', 1280],
 ]) {
   test(variant + ' at ' + width + 'px', { timeout: 50_000 }, async () => {
     assert.ok(browser, 'Set CHROME_PATH to a Chrome, Chromium or Edge executable');
@@ -74,9 +75,9 @@ function setup(variant, live) {
       '<span class="badge_card_set_text_qty">(' + quantity + ')</span>' + name + '</div></div>').join('');
 
   const market = (appid, term, items) => {
-    const results = items.map(([hash, price, foil, code = 23]) => ({
+    const results = items.map(([hash, price, foil, code = 23, offers = 4]) => ({
       strHash: appid + '-' + hash, eCurrency: code, strMinSellSubtotal: price,
-      cSellOrders: 4, unSteamFee: 2, unPublisherFee: 3,
+      cSellOrders: offers, unSteamFee: 2, unPublisherFee: 3,
       asset_description: { type: foil ? 'Foil Trading Card' : 'Trading Card' },
     }));
     const queries = [{
@@ -88,11 +89,18 @@ function setup(variant, live) {
       JSON.stringify({ renderContext: { queryData: JSON.stringify({ queries }) } }) + '</' + 'script>';
   };
 
-  const state = { requests: [], upgraded: false, live };
+  const state = { requests: [], upgraded: false, marketMode: 'normal', live };
   Object.assign(window, { helper: state });
   if (variant === 'pagination') {
     document.body.insertAdjacentHTML('beforeend', row('8', 'Page two') +
       '<a class="pagelink" href="?p=3">3</a>');
+  } else if (variant === 'pagination-redirect') {
+    document.body.insertAdjacentHTML('beforeend', row('7', 'Page one') +
+      '<a class="pagelink" href="?p=2">2</a>');
+  } else if (variant === 'refresh-empty') {
+    document.body.insertAdjacentHTML('beforeend',
+      row('1', 'Four crafts', { level: 4, progress: '1 of 2' }) +
+      row('1', 'Uncrafted foil', { foil: true, progress: '0 of 2' }));
   } else {
     document.body.insertAdjacentHTML('beforeend',
       row('1', 'Four crafts', { level: 4, progress: '1 of 2' }) +
@@ -111,8 +119,8 @@ function setup(variant, live) {
     const url = new URL(input);
     options.signal.throwIfAborted();
     state.requests.push(url);
-    const respond = (body, status = 200) => ({
-      url: url.href, ok: status === 200, status,
+    const respond = (body, status = 200, responseUrl = url.href) => ({
+      url: responseUrl, ok: status === 200, status,
       text: async () => body, json: async () => JSON.parse(body),
     });
     if (url.hostname === 'open.er-api.com') {
@@ -120,6 +128,10 @@ function setup(variant, live) {
     }
     if (url.pathname.endsWith('/badges/')) {
       const page = url.searchParams.get('p');
+      if (variant === 'pagination-redirect' && page === '2') {
+        return respond(row('7', 'Page one') + '<a class="pagelink" href="?p=2">2</a>',
+          200, 'https://steamcommunity.com/id/test/badges/');
+      }
       return respond(page === '3' ? row('9', 'Page three') :
         (page === '2' ? row('8', 'Page two') : row('7', 'Page one')) +
         '<a class="pagelink" href="?p=' + (page === '2' ? '3' : '2') + '">Next</a>');
@@ -142,6 +154,16 @@ function setup(variant, live) {
       if (variant === 'rate-limit') return respond('', 429);
       const id = url.searchParams.get('category_Game').slice(4);
       const term = url.searchParams.get('q') || '';
+      if (variant === 'refresh-empty') {
+        if (state.marketMode === 'empty-all') {
+          return respond(market(id, term, term ? [] : [
+            ['A', '¥0.20', false, 23, 0], ['(Foil) A', '¥2.00', true, 23, 0],
+          ]));
+        }
+        if (state.marketMode === 'empty-targeted' && term === 'B') {
+          return respond(market(id, term, []));
+        }
+      }
       if (term) return respond(market(id, term, term === 'B' ? [
         variant === 'foreign' ? ['B (Trading Card)', '$0.10', false, 1] : ['B (Trading Card)', '¥0.40', false],
         ['B (Foil Trading Card)', '¥3.00', true],
@@ -206,6 +228,57 @@ async function scenarios(variant, width) {
       await scan();
       check(rows().length === 3, 'All pages includes the first and third pages');
       check(get('.status').textContent.includes('已扫描 3 页'), 'Pagination counter');
+    } else if (variant === 'pagination-redirect') {
+      check(!scope.hidden && modes[0].checked, 'Pagination redirect starts with scope controls');
+      modes[1].click();
+      await scan();
+      check(rows().length === 1 && row('Page one'), 'Redirected page two preserves page one badges');
+      check(row('Page one').textContent.includes('已集齐'), 'Preserved page one badge still completes inspection');
+      check(get('.status').textContent.includes('已扫描 1 页'), 'Redirected page two does not count as scanned');
+      check(get('.progress-fill').style.width !== '100%', 'Redirect does not claim completion');
+      check(get('.status').textContent.includes('徽章分页跳转异常，已停止翻页'),
+        'Redirected page two reports pagination redirect error');
+      check(helper.requests.filter((url) => url.pathname.endsWith('/badges/')).length === 1,
+        'Pagination stops immediately after a redirect to page one');
+    } else if (variant === 'refresh-empty') {
+      const refresh = get('.options input[type=checkbox]');
+      const marketRequests = (term) => helper.requests.filter((url) =>
+        url.pathname === '/market/search' && (term === undefined || (url.searchParams.get('q') || '') === term)).length;
+      await scan();
+      check(row('Four crafts').cells[5].textContent === '¥0.40', 'Initial scan caches targeted quote');
+      check(row('Four crafts').cells[6].textContent === '¥0.15', 'Initial scan caches base quote');
+      check(row('Uncrafted foil').cells[5].textContent === '¥5.00', 'Initial scan caches foil quotes');
+
+      helper.marketMode = 'empty-targeted';
+      refresh.click();
+      await scan();
+      check(row('Four crafts').cells[5].textContent === '待核价', 'Refresh with empty targeted results clears buy total');
+      check(row('Four crafts').cells[6].textContent === '¥0.15', 'Refresh retains still-available base quote');
+      check(row('Uncrafted foil').cells[5].textContent === '待核价', 'Refresh clears foil buy total when targeted card has no offers');
+
+      refresh.click();
+      const baseBefore = marketRequests('');
+      const targetedBefore = marketRequests('B');
+      await scan();
+      check(row('Four crafts').cells[5].textContent === '待核价', 'Next scan does not resurrect stale targeted quote');
+      check(row('Uncrafted foil').cells[5].textContent === '待核价', 'Next scan does not resurrect stale foil targeted quote');
+      check(marketRequests('') === baseBefore, 'Next scan still reuses valid base cache');
+      check(marketRequests('B') === targetedBefore + 1, 'Cleared targeted cache triggers a fresh market query');
+
+      helper.marketMode = 'empty-all';
+      refresh.click();
+      await scan();
+      check(row('Four crafts').cells[5].textContent === '待核价', 'Refresh with zero-offer base results clears buy total');
+      check(row('Four crafts').cells[6].textContent === '—', 'Refresh with zero-offer base results clears sell estimate');
+      check(row('Uncrafted foil').cells[5].textContent === '待核价', 'Refresh with zero-offer base results clears foil total');
+
+      refresh.click();
+      const allBefore = marketRequests();
+      await scan();
+      check(row('Four crafts').cells[5].textContent === '待核价', 'Next scan does not resurrect stale buy quote after empty refresh');
+      check(row('Four crafts').cells[6].textContent === '—', 'Next scan does not resurrect stale sell quote after empty refresh');
+      check(row('Uncrafted foil').cells[5].textContent === '待核价', 'Next scan does not resurrect stale foil quote after empty refresh');
+      check(marketRequests() > allBefore, 'Cleared base and targeted caches re-query the market');
     } else if (variant === 'cancel') {
       rescan.click();
       await poll(() => didRequest((url) => url.pathname.includes('/gamecards/1')));

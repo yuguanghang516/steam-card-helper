@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Steam 补卡助手 - Steam Card Helper
 // @namespace    https://github.com/yuguanghang516/steam-card-helper
-// @version      2.5.2
+// @version      2.5.3
 // @description  Steam 徽章补卡助手：扫描徽章页、核对卡价与合成成本。Steam badge helper: scan badges and compare card prices and crafting costs.
 // @description:zh  Steam 徽章补卡助手：扫描徽章页、核对卡价与合成成本
 // @description:en  Steam badge helper: scan badges and compare card prices and crafting costs
@@ -245,12 +245,15 @@
       }
       while (page) {
         controller.signal.throwIfAborted();
-        status.textContent = '正在整理徽章列表，已读取 ' + (++pages) + ' 页';
+        if (allPages && Number(page.url.searchParams.get('p') || 1) !== pages + 1) {
+          throw new Error('徽章分页跳转异常，已停止翻页');
+        }
         if (page.url.pathname.replace(/\/$/, '') !== ownerPath + '/badges' ||
             (!page.doc.querySelector('.badge_row') && page.doc !== document)) {
           throw new Error('返回的页面没有徽章列表');
         }
         ignored += collectBadges(page.doc, page.url, records);
+        status.textContent = '正在整理徽章列表，已读取 ' + (++pages) + ' 页';
         const next = allPages ? nextBadgePage(page.doc, page.url) : null;
         if (!next) break;
         if (pages === maxPages) {
@@ -967,7 +970,15 @@
             const url = marketUrl(appid, term);
             const page = await readPage(url, run);
             const items = getListings(page.doc, appid, term);
+            if (!useCache && !term) {
+              // 同一游戏的按卡名查询也可能保留旧报价。
+              const prefix = JSON.stringify([appid]).slice(0, -1) + ',';
+              for (const cachedKey of cache.keys()) {
+                if (cachedKey.startsWith(prefix)) cache.delete(cachedKey);
+              }
+            }
             if (items.some((item) => item.quote)) cache.set(key, { time: Date.now(), items });
+            else cache.delete(key);
             return items;
           })();
           inflight.set(key, task);
@@ -1021,7 +1032,7 @@
           const result = currentResults.get(badge);
           await priceBadge(badge, result, run.signal, quotesFor, exchangeRates);
           return result;
-        }, '正在获取市场报价', 55, 100);
+        }, '正在获取市场报价', 55, 99);
 
         if (!run.signal.aborted && scan.badges.length && !scan.pageError) progressFill.style.width = '100%';
         applySortAndFilter();
