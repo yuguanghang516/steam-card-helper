@@ -1032,7 +1032,7 @@
           const result = currentResults.get(badge);
           await priceBadge(badge, result, run.signal, quotesFor, exchangeRates);
           return result;
-        }, '正在获取市场报价', 55, 100);
+        }, '正在获取市场报价', 55, 99);
 
         if (!run.signal.aborted && scan.badges.length && !scan.pageError) progressFill.style.width = '100%';
         applySortAndFilter();

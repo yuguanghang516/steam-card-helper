@@ -12,6 +12,11 @@ Steam 补卡助手是一个适用于 Tampermonkey 的脚本。它在 Steam 徽�
 
 普通徽章与闪亮徽章分别统计。普通游戏徽章一般最多合成 5 次，闪亮游戏徽章合成 1 次。尚可升级的徽章会显示下一级，已满级的徽章不会计入补卡建议或经验成本。部分活动徽章的规则不同，可在 Steam 的徽章详情页核实。[Steam 集换式卡牌说明](https://steamcommunity.com/tradingcards/faq)
 
+### 2.5.3 更新
+
+- 扫描全部徽章页时，如果 Steam 跳到非预期页码，助手会停止翻页，保留已读取的徽章并提示异常。进度条不会显示 100%。
+- 选择「重新取价」后，如果某个游戏的市场主查询失败，旧缓存会保留到原有效期结束。主查询成功后会清除该游戏的旧报价，包括按卡名缓存的报价。后续单卡查询失败或没有有效挂单时，缺卡成本显示「待核价」。
+
 ### 怎样看报价
 
 - 「补卡」按每张缺卡的 Steam 最低在售价估算。缺少任意一张的报价时，整套显示「待核价」。确认了商品名称的卡片可打开对应挂单页，其余卡片打开按游戏和卡名筛选的市场搜索。
@@ -30,6 +35,11 @@ Steam Card Helper is a Tampermonkey userscript for tracking completed card sets,
 Regular and foil badges are tracked separately. Earned craft counts show the next level or maxed status. Completed sets remain visible if Steam limits Market requests.
 
 Buy costs use the lowest listed price for each missing card. The sell column estimates what the cards consumed by crafting could yield at those ask prices after the listed fees. Enter an optional net drop estimate to compare crafting with selling. Foreign prices are shown in their original currency and converted to CNY when a rate is available.
+
+### Changes in 2.5.3
+
+- If Steam redirects an all-pages scan to an unexpected page number, the helper stops paging, keeps the badges already read and reports an incomplete scan.
+- **Refresh prices** preserves cached quotes until their original expiry if the game's main Market query fails. A successful main query clears old quotes for that game, including individual card searches. Missing cards without a valid offer remain unpriced even if a follow-up search fails.
 
 ## 测试 / Tests
 
